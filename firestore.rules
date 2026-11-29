@@ -222,7 +222,13 @@ service cloud.firestore {
         && request.resource.data.uid == request.auth.uid
         && request.resource.data.idempotencyKey == attemptId
         && (request.resource.data.classId == null || canAccessClass(request.resource.data.classId));
-      allow update, delete: if false;
+      allow update: if isInstitutionalUser()
+        && resource.data.uid == request.auth.uid
+        && request.resource.data.uid == resource.data.uid
+        && request.resource.data.idempotencyKey == resource.data.idempotencyKey
+        && request.resource.data.exerciseId == resource.data.exerciseId
+        && request.resource.data.answer == resource.data.answer;
+      allow delete: if false;
     }
 
     // Pedidos de ajuda assíncrona: aluno cria; aluno e staff da turma leem; apenas staff da turma responde.
