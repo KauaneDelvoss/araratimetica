@@ -1,0 +1,258 @@
+rules_version = '2';
+service cloud.firestore {
+  match /databases/{database}/documents {
+    function isSignedIn() {
+      return request.auth != null;
+    }
+
+    function hasInstitutionalDomain() {
+      return isSignedIn()
+        && request.auth.token.email != null
+        && request.auth.token.email.matches('^[^\\s@]+@edu\\.udesc\\.br$');
+    }
+
+    function userEmailLower() {
+      return hasInstitutionalDomain() ? request.auth.token.email.lower() : '';
+    }
+
+    function isTempBypassUser() {
+      return hasInstitutionalDomain()
+        && request.auth.token.tempBypass == true;
+    }
+
+    // Verificação completa: e-mail confirmado OU claim de bypass (contas temporárias/teste)
+    function isInstitutionalVerified() {
+      return hasInstitutionalDomain()
+        && (
+          request.auth.token.email_verified == true
+          || request.auth.token.skipEmailVerification == true
+          || isTempBypassUser()
+        );
+    }
+
+    // Acesso básico: e-mail institucional logado (sem exigir confirmação de e-mail para leitura/uso vinculado)
+    function isInstitutionalUser() {
+      return hasInstitutionalDomain() || isTempBypassUser();
+    }
+
+    function userPath(uid) {
+      return /databases/$(database)/documents/users/$(uid);
+    }
+
+    function hasUserProfile() {
+      return exists(userPath(request.auth.uid));
+    }
+
+    function userRole() {
+      return hasUserProfile() ? get(userPath(request.auth.uid)).data.get('role', 'aluno') : 'aluno';
+    }
+
+    function roleGrantPath(email) {
+      return /databases/$(database)/documents/roleGrants/$(email);
+    }
+
+    function hasProfessorGrant() {
+      return userEmailLower() != ''
+        && exists(roleGrantPath(userEmailLower()))
+        && get(roleGrantPath(userEmailLower())).data.role == 'professor';
+    }
+
+    function isProfessor() {
+      return isInstitutionalVerified()
+        && (request.auth.token.role == 'professor' || userRole() == 'professor' || hasProfessorGrant());
+    }
+
+    function classPath(classId) {
+      return /databases/$(database)/documents/classes/$(classId);
+    }
+
+    function classExists(classId) {
+      return classId != null && classId != '' && exists(classPath(classId));
+    }
+
+    function classDoc(classId) {
+      return get(classPath(classId)).data;
+    }
+
+    function isClassProfessor(classId) {
+      return isProfessor()
+        && classExists(classId)
+        && classDoc(classId).professorId == request.auth.uid;
+    }
+
+    function isClassMonitor(classId) {
+      return isInstitutionalUser()
+        && classExists(classId)
+        && (
+          request.auth.uid in classDoc(classId).get('monitorIds', [])
+          || (userEmailLower() != '' && userEmailLower() in classDoc(classId).get('monitorEmails', []))
+        );
+    }
+
+    function isClassStudent(classId) {
+      return isInstitutionalUser()
+        && classExists(classId)
+        && (
+          request.auth.uid in classDoc(classId).get('studentIds', [])
+          || (userEmailLower() != '' && userEmailLower() in classDoc(classId).get('studentEmails', []))
+        );
+    }
+
+    function canAccessClass(classId) {
+      return isClassProfessor(classId) || isClassMonitor(classId) || isClassStudent(classId);
+    }
+
+    function canStaffClass(classId) {
+      return isClassProfessor(classId) || isClassMonitor(classId);
+    }
+
+    // Usuários: perfil privado; criação inicial nunca permite auto-promoção arbitrária.
+    match /users/{uid} {
+      allow read: if isSignedIn() && (
+        request.auth.uid == uid
+        || isProfessor()
+      );
+
+      allow create: if isSignedIn()
+        && request.auth.uid == uid
+        && hasInstitutionalDomain()
+        && request.resource.data.uid == uid
+        && (
+          request.resource.data.role == 'aluno'
+          || (
+            request.resource.data.role == 'professor'
+            && (request.auth.token.role == 'professor' || hasProfessorGrant())
+          )
+        );
+
+      allow update: if isSignedIn()
+        && request.auth.uid == uid
+        && request.resource.data.uid == resource.data.uid
+        && (
+          request.resource.data.role == resource.data.role
+          || (request.resource.data.role == 'professor' && (request.auth.token.role == 'professor' || hasProfessorGrant()))
+          || (request.resource.data.role == 'monitor' && userEmailLower() != '' && exists(roleGrantPath(userEmailLower())) && get(roleGrantPath(userEmailLower())).data.role == 'monitor')
+        );
+    }
+
+    // Concessões pré-autorizadas de papel (professor/monitor).
+    match /roleGrants/{emailLower} {
+      allow read: if isInstitutionalUser() && ((userEmailLower() != '' && userEmailLower() == emailLower) || isProfessor());
+      allow create, update: if isProfessor() && request.resource.data.role == 'monitor';
+      allow delete: if isProfessor() && resource.data.role == 'monitor';
+    }
+
+    // Turmas: apenas Professor cria/gerencia; participantes vinculados leem; auto-vínculo apenas quando e-mail já está autorizado.
+    match /classes/{classId} {
+      allow read: if isInstitutionalUser() && (
+        resource.data.professorId == request.auth.uid
+        || request.auth.uid in resource.data.get('studentIds', [])
+        || request.auth.uid in resource.data.get('monitorIds', [])
+        || (userEmailLower() != '' && userEmailLower() in resource.data.get('studentEmails', []))
+        || (userEmailLower() != '' && userEmailLower() in resource.data.get('monitorEmails', []))
+      );
+
+      allow create: if isProfessor()
+        && request.resource.data.professorId == request.auth.uid;
+
+      allow update: if (
+        isProfessor() && resource.data.professorId == request.auth.uid
+      ) || (
+        isInstitutionalUser()
+        && request.resource.data.diff(resource.data).affectedKeys().hasOnly(['studentIds', 'monitorIds', 'updatedAt'])
+        && (
+          (userEmailLower() != '' && userEmailLower() in resource.data.get('studentEmails', []))
+          || (userEmailLower() != '' && userEmailLower() in resource.data.get('monitorEmails', []))
+        )
+      );
+
+      allow delete: if isProfessor() && resource.data.professorId == request.auth.uid;
+    }
+
+    // Progresso consolidado por turma.
+    match /classProgress/{progressId} {
+      allow read: if isInstitutionalUser() && (
+        resource.data.uid == request.auth.uid
+        || canStaffClass(resource.data.classId)
+      );
+      allow create, update: if isInstitutionalUser()
+        && request.resource.data.uid == request.auth.uid
+        && canAccessClass(request.resource.data.classId);
+      allow delete: if isClassProfessor(resource.data.classId);
+    }
+
+    // Módulos, lições e exercícios: somente Professor escreve; membros autorizados da turma leem publicados.
+    match /modules/{moduleId} {
+      allow read: if isInstitutionalUser() && (
+        (resource.data.classId == null && (resource.data.published == true || isProfessor()))
+        || (resource.data.classId != null && (canStaffClass(resource.data.classId) || (canAccessClass(resource.data.classId) && resource.data.published == true)))
+      );
+      allow create, update, delete: if isProfessor() && (
+        request.resource.data.classId == null || isClassProfessor(request.resource.data.classId)
+      );
+    }
+
+    match /lessons/{lessonId} {
+      allow read: if isInstitutionalUser() && (
+        (resource.data.classId == null && (resource.data.published == true || isProfessor()))
+        || (resource.data.classId != null && (canStaffClass(resource.data.classId) || (canAccessClass(resource.data.classId) && resource.data.published == true)))
+      );
+      allow create, update, delete: if isProfessor() && (
+        request.resource.data.classId == null || isClassProfessor(request.resource.data.classId)
+      );
+    }
+
+    match /exercises/{exerciseId} {
+      allow read: if isInstitutionalUser() && (
+        (resource.data.classId == null && (resource.data.published == true || isProfessor()))
+        || (resource.data.classId != null && (canStaffClass(resource.data.classId) || (canAccessClass(resource.data.classId) && resource.data.published == true)))
+      );
+      allow create, update, delete: if isProfessor() && (
+        request.resource.data.classId == null || isClassProfessor(request.resource.data.classId)
+      );
+    }
+
+    // Tentativas: criação idempotente pelo próprio aluno; leitura pelo próprio aluno ou staff da turma.
+    match /attempts/{attemptId} {
+      allow read: if isInstitutionalUser() && (
+        resource == null
+        || (resource.data.uid == request.auth.uid || canStaffClass(resource.data.classId))
+      );
+      allow create: if isInstitutionalUser()
+        && request.resource.data.uid == request.auth.uid
+        && request.resource.data.idempotencyKey == attemptId
+        && (request.resource.data.classId == null || canAccessClass(request.resource.data.classId));
+      allow update, delete: if false;
+    }
+
+    // Pedidos de ajuda assíncrona: aluno cria; aluno e staff da turma leem; apenas staff da turma responde.
+    match /helpTickets/{ticketId} {
+      allow read: if isInstitutionalUser() && (
+        resource == null
+        || resource.data.studentId == request.auth.uid
+        || canStaffClass(resource.data.classId)
+      );
+      allow create: if isInstitutionalUser()
+        && request.resource.data.studentId == request.auth.uid
+        && request.resource.data.status == 'Aguardando atendimento'
+        && (request.resource.data.classId == null || canAccessClass(request.resource.data.classId));
+      allow update: if isInstitutionalUser()
+        && (
+          (
+            canStaffClass(resource.data.classId)
+            && request.resource.data.studentId == resource.data.studentId
+            && request.resource.data.classId == resource.data.classId
+            && request.resource.data.status in ['Aguardando atendimento', 'Respondido']
+          )
+          || (
+            resource.data.studentId == request.auth.uid
+            && request.resource.data.studentId == request.auth.uid
+            && request.resource.data.classId == resource.data.classId
+            && resource.data.status == 'Aguardando atendimento'
+            && request.resource.data.status == 'Aguardando atendimento'
+          )
+        );
+      allow delete: if isClassProfessor(resource.data.classId);
+    }
+  }
+}
