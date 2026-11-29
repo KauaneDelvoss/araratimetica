@@ -1,0 +1,70 @@
+:root {
+  --bg: #ffffff;
+  --card: #ffffff;
+  --surface: #f4f6f9;
+  --border: #e3e7ed;
+  --text: #16233a;
+  --body: #4a5568;
+  --muted: #8a94a6;
+
+  --primary: #1e6fd9;
+  --primary-dark: #1556ad;
+  --primary-light: #e8f1fc;
+
+  --green: #22a447;
+  --green-dark: #1a7f37;
+  --green-light: #e7f6ec;
+
+  --accent: #e53935;
+  --accent-light: #fdecec;
+
+  --gold: #ffb800;
+  --gold-dark: #d18f00;
+  --gold-light: #fff6db;
+
+  --error: #e53935;
+  --error-dark: #b3261e;
+  --error-light: #fdecec;
+
+  --locked: #e5e8ec;
+  --locked-dark: #c5cbd3;
+  --locked-icon: #a3abb6;
+}
+
+*,
+*::before,
+*::after {
+  box-sizing: border-box;
+}
+
+html,
+body,
+#app {
+  height: 100%;
+  margin: 0;
+  padding: 0;
+}
+
+body {
+  font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, Helvetica, Arial, sans-serif;
+  background: var(--surface);
+  color: var(--text);
+  -webkit-font-smoothing: antialiased;
+}
+
+button,
+input,
+textarea {
+  font-family: inherit;
+}
+
+button {
+  cursor: pointer;
+  border: none;
+  background: none;
+  padding: 0;
+}
+
+button:disabled {
+  cursor: not-allowed;
+}

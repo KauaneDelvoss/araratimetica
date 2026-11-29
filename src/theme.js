@@ -1,3 +1,20 @@
+import icone from '../assets/mascote/icone.png';
+import joinha from '../assets/mascote/joinha.png';
+import coracao from '../assets/mascote/coracao.png';
+import lendo from '../assets/mascote/lendo.png';
+import confuso from '../assets/mascote/confuso.png';
+import pensando from '../assets/mascote/pensando.png';
+import chorando from '../assets/mascote/chorando.png';
+import formatura from '../assets/mascote/formatura.png';
+import nota from '../assets/mascote/nota.png';
+import abaco from '../assets/mascote/abaco.png';
+import igual from '../assets/mascote/igual.png';
+import pizza from '../assets/mascote/pizza.png';
+import compasso from '../assets/mascote/compasso.png';
+import geometria from '../assets/mascote/geometria.png';
+import regua from '../assets/mascote/regua.png';
+import transferidor from '../assets/mascote/transferidor.png';
+
 // Paleta: fundo branco e cores tiradas do mascote (vermelho, azul e amarelo da arara).
 export const colors = {
   bg: '#FFFFFF',
@@ -34,20 +51,20 @@ export const colors = {
 
 // Variações do mascote (PNG com fundo transparente, geradas a partir de /static).
 export const mascots = {
-  icone: require('../assets/mascote/icone.png'),
-  joinha: require('../assets/mascote/joinha.png'),
-  coracao: require('../assets/mascote/coracao.png'),
-  lendo: require('../assets/mascote/lendo.png'),
-  confuso: require('../assets/mascote/confuso.png'),
-  pensando: require('../assets/mascote/pensando.png'),
-  chorando: require('../assets/mascote/chorando.png'),
-  formatura: require('../assets/mascote/formatura.png'),
-  nota: require('../assets/mascote/nota.png'),
-  abaco: require('../assets/mascote/abaco.png'),
-  igual: require('../assets/mascote/igual.png'),
-  pizza: require('../assets/mascote/pizza.png'),
-  compasso: require('../assets/mascote/compasso.png'),
-  geometria: require('../assets/mascote/geometria.png'),
-  regua: require('../assets/mascote/regua.png'),
-  transferidor: require('../assets/mascote/transferidor.png'),
+  icone,
+  joinha,
+  coracao,
+  lendo,
+  confuso,
+  pensando,
+  chorando,
+  formatura,
+  nota,
+  abaco,
+  igual,
+  pizza,
+  compasso,
+  geometria,
+  regua,
+  transferidor,
 };
