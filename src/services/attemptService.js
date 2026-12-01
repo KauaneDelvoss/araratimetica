@@ -1,4 +1,4 @@
-import { doc, runTransaction, serverTimestamp } from 'firebase/firestore';
+import { doc, increment, runTransaction, serverTimestamp } from 'firebase/firestore';
 import { db, requireFirebase } from '../config/firebase';
 import { XP_FIRST_TRY, XP_RETRY } from '../data';
 import { gradeExerciseAnswer } from './curriculumService';
@@ -54,6 +54,7 @@ export async function recordExerciseAttempt({
   rawAnswer,
   wrongHere = 0,
   idempotencyKey,
+  classProgress = null,
 }) {
   requireFirebase();
   assertOnline();
@@ -89,6 +90,15 @@ export async function recordExerciseAttempt({
           practicedToday = streakInfo.practicedToday;
         }
 
+        // Ofensiva da turma: usa a última prática registrada nesta turma.
+        const prevClassStreak = {
+          streak: Number(classProgress?.streak || 0),
+          lastPracticeDate: classProgress?.lastPracticeDate || null,
+        };
+        const classStreak = correct
+          ? computeStreakUpdate(prevClassStreak, todayKey)
+          : prevClassStreak;
+
         const nextXp = Number(userData.xp || 0) + xpAwarded;
         const nextDaily = {
           dailyDate: todayKey,
@@ -123,6 +133,8 @@ export async function recordExerciseAttempt({
 
         tx.set(userRef, userUpdates, { merge: true });
 
+        // XP, lições e emblemas contam só para a turma ativa (classProgress).
+        // increment() evita ler o documento da turma, que ainda pode não existir.
         if (normalizedClassId) {
           const classProgressRef = doc(db, 'classProgress', `${normalizedClassId}_${user.uid}`);
           tx.set(
@@ -133,15 +145,32 @@ export async function recordExerciseAttempt({
               name: user.name,
               email: user.email,
               role: user.role || 'aluno',
-              xp: nextXp,
-              streak: nextStreak,
-              completedLessons: userData.completedLessons || {},
-              perfectCount: Number(userData.perfectCount || 0),
+              xp: increment(xpAwarded),
+              streak: classStreak.streak,
+              lastPracticeDate: classStreak.lastPracticeDate,
               updatedAt: serverTimestamp(),
             },
             { merge: true }
           );
         }
+
+        const base = normalizedClassId
+          ? {
+              completed: classProgress?.completed || {},
+              xp: Number(classProgress?.xp || 0) + xpAwarded,
+              perfectCount: Number(classProgress?.perfectCount || 0),
+              streak: classStreak.streak,
+              lastPracticeDate: classStreak.lastPracticeDate,
+              practicedToday: classStreak.lastPracticeDate === todayKey,
+            }
+          : {
+              completed: userData.completedLessons || {},
+              xp: nextXp,
+              perfectCount: Number(userData.perfectCount || 0),
+              streak: nextStreak,
+              lastPracticeDate: nextLastPracticeDate,
+              practicedToday,
+            };
 
         return {
           duplicate: false,
@@ -149,12 +178,7 @@ export async function recordExerciseAttempt({
           firstTry,
           xpAwarded,
           progress: {
-            completed: userData.completedLessons || {},
-            xp: nextXp,
-            perfectCount: Number(userData.perfectCount || 0),
-            streak: nextStreak,
-            lastPracticeDate: nextLastPracticeDate,
-            practicedToday,
+            ...base,
             ...nextDaily,
           },
         };
@@ -181,6 +205,7 @@ export async function completeLessonProgress({
   modules = [],
   tickets = [],
   participationRule = null,
+  classProgress = null,
 }) {
   requireFirebase();
   assertOnline();
@@ -202,13 +227,26 @@ export async function completeLessonProgress({
         const nextXp = Number(userData.xp || 0) + bonusXp;
         const nextPerfect = Number(userData.perfectCount || 0) + (perfect ? 1 : 0);
 
+        // Com turma ativa, lições, XP e emblemas são os da turma, não os globais.
+        const classCompleted = { ...(classProgress?.completed || {}), [lessonId]: true };
+        const classXp = Number(classProgress?.xp || 0) + bonusXp;
+        const classPerfect = Number(classProgress?.perfectCount || 0) + (perfect ? 1 : 0);
+        const classStreakInfo = computeStreakUpdate(
+          {
+            streak: Number(classProgress?.streak || 0),
+            lastPracticeDate: classProgress?.lastPracticeDate || null,
+          },
+          todayKey
+        );
+        const shownStreak = normalizedClassId ? classStreakInfo : streakInfo;
+
         const nextProgress = {
-          completed: nextCompleted,
-          xp: nextXp,
-          perfectCount: nextPerfect,
-          streak: streakInfo.streak,
-          lastPracticeDate: streakInfo.lastPracticeDate,
-          practicedToday: streakInfo.practicedToday,
+          completed: normalizedClassId ? classCompleted : nextCompleted,
+          xp: normalizedClassId ? classXp : nextXp,
+          perfectCount: normalizedClassId ? classPerfect : nextPerfect,
+          streak: shownStreak.streak,
+          lastPracticeDate: shownStreak.lastPracticeDate,
+          practicedToday: shownStreak.practicedToday,
           dailyDate: todayKey,
           xpToday: daily.xpToday + bonusXp,
           lessonsToday: daily.lessonsToday + 1,
@@ -235,7 +273,7 @@ export async function completeLessonProgress({
             dailyDate: todayKey,
             xpToday: nextProgress.xpToday,
             lessonsToday: nextProgress.lessonsToday,
-            earnedBadges: earnedBadgeIds,
+            ...(normalizedClassId ? {} : { earnedBadges: earnedBadgeIds }),
             updatedAt: serverTimestamp(),
           },
           { merge: true }
@@ -250,10 +288,11 @@ export async function completeLessonProgress({
               name: user.name,
               email: user.email,
               role: user.role || 'aluno',
-              xp: nextXp,
-              streak: streakInfo.streak,
-              completedLessons: nextCompleted,
-              perfectCount: nextPerfect,
+              xp: increment(bonusXp),
+              streak: classStreakInfo.streak,
+              lastPracticeDate: classStreakInfo.lastPracticeDate,
+              completedLessons: { [lessonId]: true },
+              perfectCount: increment(perfect ? 1 : 0),
               earnedBadges: earnedBadgeIds,
               participationScore: participation.score,
               updatedAt: serverTimestamp(),

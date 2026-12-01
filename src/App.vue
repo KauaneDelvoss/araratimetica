@@ -11,9 +11,18 @@ import ProfileScreen from './screens/ProfileScreen.vue';
 import QuestsScreen from './screens/QuestsScreen.vue';
 import { flattenLessons, isUnlocked } from './data';
 import { logoutInstitutional, subscribeAuthSession } from './services/authService';
-import { listAuthorizedClasses, setActiveClass } from './services/classService';
+import {
+  getStudentClassProgress,
+  joinClassByCode,
+  listAuthorizedClasses,
+  setActiveClass,
+} from './services/classService';
 import { loadCurriculumForClass } from './services/curriculumService';
-import { buildProgressState, getBadges } from './services/gamificationService';
+import {
+  buildClassProgressState,
+  buildProgressState,
+  getBadges,
+} from './services/gamificationService';
 import { createHelpTicket, listStudentTickets } from './services/helpService';
 
 const user = ref(null);
@@ -95,17 +104,40 @@ async function refreshCurriculumAndTickets(preferredClassId = null) {
 
     activeClassId.value = chosenId;
 
-    const [curriculum, studentTickets] = await Promise.all([
+    const [curriculum, studentTickets, classProgress] = await Promise.all([
       loadCurriculumForClass({
         classId: chosenId,
         includeUnpublished: user.value.role === 'professor',
       }),
       listStudentTickets(user.value.uid, chosenId),
+      chosenId
+        ? getStudentClassProgress(user.value.uid, chosenId).catch((err) => {
+            console.warn('[App] Não foi possível carregar o progresso da turma:', err);
+            return null;
+          })
+        : Promise.resolve(null),
     ]);
 
     modules.value = curriculum.modules;
     exercises.value = curriculum.exercises;
     tickets.value = studentTickets;
+    if (chosenId) {
+      // Emblemas, XP, ofensiva e nota refletem só a turma selecionada.
+      // Missões diárias continuam vindo do estado atual (globais).
+      const current = progress.value;
+      progress.value = buildClassProgressState(
+        {
+          streak: current.streak,
+          lastPracticeDate: current.lastPracticeDate,
+          dailyDate: current.dailyDate,
+          xpToday: current.xpToday,
+          lessonsToday: current.lessonsToday,
+          exercisesToday: current.exercisesToday,
+          firstTryToday: current.firstTryToday,
+        },
+        classProgress
+      );
+    }
   } catch (err) {
     console.error('[App] Erro ao carregar dados da turma:', err);
     dataError.value = err?.message || 'Erro de permissão ao carregar dados.';
@@ -136,6 +168,13 @@ async function selectClass(nextClassId) {
     console.error('[App] Erro ao trocar turma:', err);
     dataError.value = err?.message || 'Erro ao carregar a turma selecionada.';
   }
+}
+
+async function joinClass(code) {
+  if (!user.value) return;
+  const classId = await joinClassByCode({ user: user.value, code });
+  await setActiveClass(user.value.uid, classId).catch(() => {});
+  await refreshCurriculumAndTickets(classId);
 }
 
 function openLesson(id) {
@@ -253,6 +292,7 @@ onUnmounted(() => {
         :tickets="tickets"
         :modules="modules"
         :participation-rule="activeClass?.participationRule"
+        :class-progress="progress"
         :help-submitting="helpSubmitting"
         :help-error="helpError"
         @help="addTicket"
@@ -303,6 +343,8 @@ onUnmounted(() => {
             :classes="classes"
             :active-class-id="activeClassId"
             :loading="loadingData"
+            :can-join="(user.role || 'aluno') === 'aluno'"
+            :join-class="joinClass"
             @select-class="selectClass"
             @open-lesson="openLesson"
           />

@@ -12,12 +12,28 @@ import {
   writeBatch,
 } from 'firebase/firestore';
 import { db, requireFirebase } from '../config/firebase';
-import { isInstitutionalEmail } from './authService';
+import { isStudentEmail } from './authService';
 import {
   calculateParticipationScore,
   DEFAULT_PARTICIPATION_RULE,
+  effectiveStreak,
   getBadges,
 } from './gamificationService';
+
+// Progresso do aluno numa turma (lições, XP e lições perfeitas contam só nela).
+// Usa query em vez de getDoc porque as regras negam leitura de documento inexistente.
+export async function getStudentClassProgress(uid, classId) {
+  requireFirebase();
+  if (!uid || !classId) return null;
+  const snap = await getDocs(
+    query(
+      collection(db, 'classProgress'),
+      where('uid', '==', uid),
+      where('classId', '==', classId)
+    )
+  );
+  return snap.empty ? null : snap.docs[0].data();
+}
 
 export function assertProfessor(user) {
   if (!user || user.role !== 'professor') {
@@ -45,12 +61,36 @@ function normalizeEmailList(list = []) {
   for (const raw of list) {
     const email = String(raw || '').trim().toLowerCase();
     if (!email) continue;
-    if (!isInstitutionalEmail(email)) {
-      throw new Error(`E-mail inválido (${email}). Use apenas contas @edu.udesc.br.`);
+    // Monitores são alunos (@edu.udesc.br); contas @udesc.br já entram como professor.
+    if (!isStudentEmail(email)) {
+      throw new Error(`E-mail inválido (${email}). Monitores usam contas @edu.udesc.br.`);
     }
     unique.add(email);
   }
   return Array.from(unique);
+}
+
+// Código de turma (estilo Classroom). Sem 0/O, 1/I/L para evitar confusão ao digitar.
+const CODE_ALPHABET = 'ABCDEFGHJKMNPQRSTUVWXYZ23456789';
+const CODE_LENGTH = 6;
+
+export function normalizeClassCode(raw) {
+  return String(raw || '').toUpperCase().replace(/[^A-Z0-9]/g, '');
+}
+
+function randomCode() {
+  const bytes = new Uint8Array(CODE_LENGTH);
+  crypto.getRandomValues(bytes);
+  return Array.from(bytes, (b) => CODE_ALPHABET[b % CODE_ALPHABET.length]).join('');
+}
+
+async function generateUniqueClassCode() {
+  for (let i = 0; i < 8; i += 1) {
+    const code = randomCode();
+    const snap = await getDoc(doc(db, 'classCodes', code));
+    if (!snap.exists()) return code;
+  }
+  throw new Error('Não foi possível gerar um código de turma. Tente novamente.');
 }
 
 export async function createClass({ professor, name, term, participationRule }) {
@@ -62,10 +102,12 @@ export async function createClass({ professor, name, term, participationRule }) 
   if (!cleanName) throw new Error('Informe o nome da turma.');
 
   const classRef = doc(collection(db, 'classes'));
+  const joinCode = await generateUniqueClassCode();
   const payload = {
     id: classRef.id,
     name: cleanName,
     term: cleanTerm,
+    joinCode,
     professorId: professor.uid,
     professorEmail: String(professor.email).toLowerCase(),
     studentEmails: [],
@@ -82,11 +124,84 @@ export async function createClass({ professor, name, term, participationRule }) 
     updatedAt: serverTimestamp(),
   };
 
-  await setDoc(classRef, payload);
+  const batch = writeBatch(db);
+  batch.set(classRef, payload);
+  batch.set(doc(db, 'classCodes', joinCode), {
+    code: joinCode,
+    classId: classRef.id,
+    professorId: professor.uid,
+    createdAt: serverTimestamp(),
+  });
+  await batch.commit();
   return payload;
 }
 
-export async function bindParticipants({ professor, classId, studentEmails = [], monitorEmails = [] }) {
+// Gera um código novo (ou o primeiro, para turmas antigas). O código anterior deixa de valer.
+export async function regenerateClassCode({ professor, classId }) {
+  requireFirebase();
+  assertProfessor(professor);
+
+  const classRef = doc(db, 'classes', classId);
+  const snap = await getDoc(classRef);
+  if (!snap.exists()) throw new Error('Turma não encontrada.');
+  if (snap.data().professorId !== professor.uid) {
+    throw new Error('Apenas o professor responsável pode alterar o código da turma.');
+  }
+
+  const oldCode = snap.data().joinCode;
+  const joinCode = await generateUniqueClassCode();
+  const batch = writeBatch(db);
+  batch.set(doc(db, 'classCodes', joinCode), {
+    code: joinCode,
+    classId,
+    professorId: professor.uid,
+    createdAt: serverTimestamp(),
+  });
+  if (oldCode) batch.delete(doc(db, 'classCodes', oldCode));
+  batch.update(classRef, { joinCode, updatedAt: serverTimestamp() });
+  await batch.commit();
+  return joinCode;
+}
+
+// Aluno entra na turma digitando o código. O registro em classJoins prova para as
+// regras do Firestore que o aluno conhece o código atual da turma.
+export async function joinClassByCode({ user, code }) {
+  requireFirebase();
+  if (!user) throw new Error('Faça login para entrar em uma turma.');
+  if ((user.role || 'aluno') !== 'aluno') {
+    throw new Error('Apenas alunos entram em turmas pelo código.');
+  }
+
+  const cleanCode = normalizeClassCode(code);
+  if (cleanCode.length !== CODE_LENGTH) {
+    throw new Error(`O código da turma tem ${CODE_LENGTH} caracteres.`);
+  }
+
+  const codeSnap = await getDoc(doc(db, 'classCodes', cleanCode));
+  if (!codeSnap.exists()) throw new Error('Código de turma inválido ou expirado.');
+  const { classId } = codeSnap.data();
+  const emailLower = String(user.email || '').trim().toLowerCase();
+
+  const batch = writeBatch(db);
+  batch.set(doc(db, 'classJoins', `${classId}_${user.uid}`), {
+    uid: user.uid,
+    classId,
+    code: cleanCode,
+    email: emailLower,
+    createdAt: serverTimestamp(),
+  });
+  batch.update(doc(db, 'classes', classId), {
+    studentIds: arrayUnion(user.uid),
+    studentEmails: arrayUnion(emailLower),
+    updatedAt: serverTimestamp(),
+  });
+  await batch.commit();
+  return classId;
+}
+
+// Vincula só monitores. Alunos entram pelo código da turma (joinClassByCode),
+// então a lista de alunos não é mais alterada aqui.
+export async function bindParticipants({ professor, classId, monitorEmails = [] }) {
   requireFirebase();
   assertProfessor(professor);
 
@@ -97,12 +212,10 @@ export async function bindParticipants({ professor, classId, studentEmails = [],
     throw new Error('Apenas o professor responsável pela turma pode vincular participantes.');
   }
 
-  const cleanStudents = normalizeEmailList(studentEmails);
   const cleanMonitors = normalizeEmailList(monitorEmails);
 
   const batch = writeBatch(db);
   batch.update(classRef, {
-    studentEmails: cleanStudents,
     monitorEmails: cleanMonitors,
     updatedAt: serverTimestamp(),
   });
@@ -123,7 +236,7 @@ export async function bindParticipants({ professor, classId, studentEmails = [],
   }
 
   await batch.commit();
-  return { ...snap.data(), studentEmails: cleanStudents, monitorEmails: cleanMonitors };
+  return { ...snap.data(), monitorEmails: cleanMonitors };
 }
 
 export async function updateClassParticipationRule({ professor, classId, rule }) {
@@ -227,13 +340,24 @@ export async function getClassAnalytics({ viewer, classDoc, modules = [], exerci
   const tickets = ticketsSnap.docs.map((d) => d.data());
 
   const totalLessons = modules.reduce((acc, m) => acc + (m.lessons?.length || 0), 0);
+  const classLessonIds = new Set(modules.flatMap((m) => (m.lessons || []).map((l) => l.id)));
   const exerciseMap = new Map(exercises.map((ex) => [ex.id, ex]));
 
-  const students = progressDocs
-    .filter((p) => p.role !== 'professor')
+  // Alunos vinculados que ainda não têm atividade na turma entram com progresso zerado.
+  const activeDocs = progressDocs.filter((p) => p.role !== 'professor');
+  const seenEmails = new Set(activeDocs.map((p) => String(p.email || '').toLowerCase()));
+  const monitorEmails = new Set((classDoc.monitorEmails || []).map((e) => String(e).toLowerCase()));
+  const inactiveDocs = (classDoc.studentEmails || [])
+    .map((e) => String(e).toLowerCase())
+    .filter((email) => !seenEmails.has(email) && !monitorEmails.has(email))
+    .map((email) => ({ uid: `email:${email}`, email, name: email, inactive: true }));
+
+  const students = [...activeDocs, ...inactiveDocs]
     .map((p) => {
-      const completedCount = Object.keys(p.completedLessons || {}).length;
-      const studentTickets = tickets.filter((t) => t.studentId === p.uid);
+      const completedCount = Object.keys(p.completedLessons || {}).filter(
+        (id) => p.completedLessons[id] && classLessonIds.has(id)
+      ).length;
+      const studentTickets = p.inactive ? [] : tickets.filter((t) => t.studentId === p.uid);
       const badges = getBadges(
         {
           completed: p.completedLessons || {},
@@ -251,10 +375,11 @@ export async function getClassAnalytics({ viewer, classDoc, modules = [], exerci
 
       return {
         uid: p.uid,
+        inactive: Boolean(p.inactive),
         name: p.name || p.email,
         email: p.email,
         xp: Number(p.xp || 0),
-        streak: Number(p.streak || 0),
+        streak: effectiveStreak(p.streak, p.lastPracticeDate),
         completedCount,
         totalLessons,
         completionPct: totalLessons > 0 ? Math.round((completedCount / totalLessons) * 100) : 0,
@@ -287,9 +412,11 @@ export async function getClassAnalytics({ viewer, classDoc, modules = [], exerci
     .sort((a, b) => b.errorRate - a.errorRate || b.wrongCount - a.wrongCount)
     .slice(0, 6);
 
-  const avgXp = students.length ? Math.round(students.reduce((s, st) => s + st.xp, 0) / students.length) : 0;
-  const avgCompletion = students.length
-    ? Math.round(students.reduce((s, st) => s + st.completionPct, 0) / students.length)
+  // Médias consideram só alunos com atividade, como antes.
+  const active = students.filter((st) => !st.inactive);
+  const avgXp = active.length ? Math.round(active.reduce((s, st) => s + st.xp, 0) / active.length) : 0;
+  const avgCompletion = active.length
+    ? Math.round(active.reduce((s, st) => s + st.completionPct, 0) / active.length)
     : 0;
   const openTickets = tickets.filter((t) => t.status === 'Aguardando atendimento').length;
 
@@ -298,7 +425,7 @@ export async function getClassAnalytics({ viewer, classDoc, modules = [], exerci
     difficultItems,
     summary: {
       enrolledCount: (classDoc.studentEmails || []).length,
-      activeStudents: students.length,
+      activeStudents: active.length,
       totalAttempts: attempts.length,
       avgXp,
       avgCompletion,

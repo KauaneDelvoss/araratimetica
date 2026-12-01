@@ -67,7 +67,7 @@ const roleLabel = computed(() => ({
         <h2 class="heading">Estatísticas</h2>
         <div class="stats-grid">
           <ProfileStatCard icon="flame" :color="colors.accent" :value="progress.streak" label="Dias de ofensiva" />
-          <ProfileStatCard icon="flash" :color="colors.goldDark" :value="progress.xp" label="XP total" />
+          <ProfileStatCard icon="flash" :color="colors.goldDark" :value="progress.xp" label="XP na turma" />
           <ProfileStatCard icon="ribbon" :color="colors.green" :value="badgesEarned" label="Emblemas" />
           <ProfileStatCard
             icon="school"

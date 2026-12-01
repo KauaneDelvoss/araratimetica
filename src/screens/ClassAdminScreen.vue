@@ -1,9 +1,11 @@
 <script setup>
 import { computed, ref, watch } from 'vue';
 import AppButton from '../components/AppButton.vue';
+import AppSheet from '../components/AppSheet.vue';
 import {
   bindParticipants,
   createClass,
+  regenerateClassCode,
   updateClassParticipationRule,
 } from '../services/classService';
 import {
@@ -30,9 +32,24 @@ const activeClass = computed(() =>
   props.classes.find((c) => c.id === props.activeClassId) || props.classes[0] || null
 );
 
+// Abas dentro da turma e janela de formulário aberta.
+const TABS = [
+  { id: 'conteudo', label: 'Conteúdo' },
+  { id: 'pessoas', label: 'Pessoas' },
+  { id: 'nota', label: 'Nota' },
+];
+const section = ref('conteudo');
+const sheet = ref(null); // null | 'class' | 'module' | 'lesson' | 'exercise'
+
+const SHEET_TITLES = {
+  class: 'Nova turma',
+  module: 'Novo módulo',
+  lesson: 'Nova lição',
+  exercise: 'Novo exercício',
+};
+
 const className = ref('');
 const classTerm = ref('2026/2');
-const studentEmailsInput = ref('');
 const monitorEmailsInput = ref('');
 
 const ruleMode = ref(DEFAULT_PARTICIPATION_RULE.mode);
@@ -51,10 +68,8 @@ const exModuleId = ref('');
 const exLessonId = ref('');
 const exType = ref('mcq');
 const exText = ref('');
-const exOptA = ref('');
-const exOptB = ref('');
-const exOptC = ref('');
-const exOptD = ref('');
+const OPTION_KEYS = ['A', 'B', 'C', 'D'];
+const exOptions = ref(['', '', '', '']);
 const exAnswerIndex = ref(0);
 const exAcceptedAnswers = ref('');
 const exHint = ref('');
@@ -70,11 +85,17 @@ const busy = ref(false);
 const error = ref('');
 const notice = ref('');
 
+const studentEmails = computed(() =>
+  [...(activeClass.value?.studentEmails || [])].sort((a, b) => a.localeCompare(b))
+);
+const lessonCount = computed(() =>
+  props.modules.reduce((acc, m) => acc + (m.lessons?.length || 0), 0)
+);
+
 watch(
   activeClass,
   (cls) => {
     if (!cls) return;
-    studentEmailsInput.value = (cls.studentEmails || []).join('\n');
     monitorEmailsInput.value = (cls.monitorEmails || []).join('\n');
     const r = { ...DEFAULT_PARTICIPATION_RULE, ...(cls.participationRule || {}) };
     ruleMode.value = r.mode;
@@ -118,53 +139,96 @@ function parseEmailList(raw) {
     .filter(Boolean);
 }
 
-async function handleCreateClass() {
+function clearMessages() {
   error.value = '';
   notice.value = '';
+}
+
+// Abre a janela já com o módulo/lição de onde o botão foi tocado.
+function openSheet(kind, { moduleId = null, lessonId = null } = {}) {
+  clearMessages();
+  if (kind === 'lesson' && moduleId) lessonModuleId.value = moduleId;
+  if (kind === 'exercise') {
+    if (moduleId) exModuleId.value = moduleId;
+    if (lessonId) exLessonId.value = lessonId;
+  }
+  sheet.value = kind;
+}
+
+function closeSheet() {
+  if (busy.value) return;
+  sheet.value = null;
+  error.value = '';
+}
+
+async function run(action, { successMessage, closeOnSuccess = true } = {}) {
+  clearMessages();
   busy.value = true;
   try {
+    const msg = await action();
+    notice.value = msg || successMessage || '';
+    if (closeOnSuccess) sheet.value = null;
+  } catch (err) {
+    error.value = err?.message || 'Não foi possível concluir a operação.';
+  } finally {
+    busy.value = false;
+  }
+}
+
+function handleCreateClass() {
+  return run(async () => {
     const created = await createClass({
       professor: props.user,
       name: className.value,
       term: classTerm.value,
     });
     className.value = '';
-    notice.value = `Turma "${created.name}" criada com sucesso.`;
+    section.value = 'pessoas';
     emit('classes-changed', created.id);
-  } catch (err) {
-    error.value = err.message || 'Erro ao criar turma.';
-  } finally {
-    busy.value = false;
+    return `Turma "${created.name}" criada. Código para os alunos: ${created.joinCode}`;
+  });
+}
+
+function handleRegenerateCode() {
+  if (!activeClass.value) return;
+  if (activeClass.value.joinCode && !window.confirm('Gerar um novo código? O código atual deixa de funcionar.')) {
+    return;
+  }
+  return run(async () => {
+    const code = await regenerateClassCode({ professor: props.user, classId: activeClass.value.id });
+    emit('classes-changed', activeClass.value.id);
+    return `Novo código da turma: ${code}`;
+  });
+}
+
+async function copyCode() {
+  const code = activeClass.value?.joinCode;
+  if (!code) return;
+  clearMessages();
+  try {
+    await navigator.clipboard.writeText(code);
+    notice.value = `Código ${code} copiado.`;
+  } catch {
+    notice.value = `Código da turma: ${code}`;
   }
 }
 
-async function handleBindParticipants() {
+function handleBindParticipants() {
   if (!activeClass.value) return;
-  error.value = '';
-  notice.value = '';
-  busy.value = true;
-  try {
+  return run(async () => {
     await bindParticipants({
       professor: props.user,
       classId: activeClass.value.id,
-      studentEmails: parseEmailList(studentEmailsInput.value),
       monitorEmails: parseEmailList(monitorEmailsInput.value),
     });
-    notice.value = 'Participantes autorizados atualizados.';
     emit('classes-changed', activeClass.value.id);
-  } catch (err) {
-    error.value = err.message || 'Erro ao vincular participantes.';
-  } finally {
-    busy.value = false;
-  }
+    return 'Monitores atualizados.';
+  });
 }
 
-async function handleSaveRule() {
+function handleSaveRule() {
   if (!activeClass.value) return;
-  error.value = '';
-  notice.value = '';
-  busy.value = true;
-  try {
+  return run(async () => {
     await updateClassParticipationRule({
       professor: props.user,
       classId: activeClass.value.id,
@@ -175,40 +239,23 @@ async function handleSaveRule() {
         bonusWeight: Number(ruleBonusWeight.value),
       },
     });
-    notice.value = 'Regra da nota de participação salva.';
     emit('classes-changed', activeClass.value.id);
-  } catch (err) {
-    error.value = err.message || 'Erro ao salvar regra.';
-  } finally {
-    busy.value = false;
-  }
+    return 'Regra da nota de participação salva.';
+  });
 }
 
-async function handleSeedBase() {
+function handleSeedBase() {
   if (!activeClass.value) return;
-  error.value = '';
-  notice.value = '';
-  busy.value = true;
-  try {
-    await seedBaseCurriculumForClass({
-      professor: props.user,
-      classId: activeClass.value.id,
-    });
-    notice.value = 'Trilha base ICD0002 importada para a turma.';
+  return run(async () => {
+    await seedBaseCurriculumForClass({ professor: props.user, classId: activeClass.value.id });
     emit('curriculum-changed');
-  } catch (err) {
-    error.value = err.message || 'Erro ao importar trilha base.';
-  } finally {
-    busy.value = false;
-  }
+    return 'Trilha base ICD0002 importada para a turma.';
+  });
 }
 
-async function handleCreateModule() {
+function handleCreateModule() {
   if (!activeClass.value) return;
-  error.value = '';
-  notice.value = '';
-  busy.value = true;
-  try {
+  return run(async () => {
     await createModule({
       professor: props.user,
       classId: activeClass.value.id,
@@ -221,21 +268,14 @@ async function handleCreateModule() {
     modTitle.value = '';
     modDesc.value = '';
     modBadge.value = '';
-    notice.value = 'Módulo criado e publicado.';
     emit('curriculum-changed');
-  } catch (err) {
-    error.value = err.message || 'Erro ao criar módulo.';
-  } finally {
-    busy.value = false;
-  }
+    return 'Módulo criado e publicado.';
+  });
 }
 
-async function handleCreateLesson() {
+function handleCreateLesson() {
   if (!activeClass.value) return;
-  error.value = '';
-  notice.value = '';
-  busy.value = true;
-  try {
+  return run(async () => {
     const mod = props.modules.find((m) => m.id === lessonModuleId.value);
     await createLesson({
       professor: props.user,
@@ -246,21 +286,14 @@ async function handleCreateLesson() {
       published: true,
     });
     lessonTitle.value = '';
-    notice.value = 'Lição adicionada ao módulo.';
     emit('curriculum-changed');
-  } catch (err) {
-    error.value = err.message || 'Erro ao criar lição.';
-  } finally {
-    busy.value = false;
-  }
+    return 'Lição adicionada ao módulo.';
+  });
 }
 
-async function handleCreateExercise() {
+function handleCreateExercise() {
   if (!activeClass.value) return;
-  error.value = '';
-  notice.value = '';
-  busy.value = true;
-  try {
+  return run(async () => {
     const lesson = lessonsForExModule.value.find((l) => l.id === exLessonId.value);
     const graph = exUseGraph.value
       ? {
@@ -281,7 +314,7 @@ async function handleCreateExercise() {
       lessonId: exLessonId.value,
       type: exType.value,
       text: exText.value,
-      options: [exOptA.value, exOptB.value, exOptC.value, exOptD.value],
+      options: [...exOptions.value],
       answerIndex: Number(exAnswerIndex.value),
       acceptedAnswers: exAcceptedAnswers.value.split(/[,;]+/).map((s) => s.trim()).filter(Boolean),
       hint: exHint.value,
@@ -291,23 +324,16 @@ async function handleCreateExercise() {
     });
 
     exText.value = '';
-    exOptA.value = '';
-    exOptB.value = '';
-    exOptC.value = '';
-    exOptD.value = '';
+    exOptions.value = ['', '', '', ''];
     exAcceptedAnswers.value = '';
     exHint.value = '';
-    notice.value = exPublished.value ? 'Exercício cadastrado e publicado na trilha.' : 'Exercício salvo como rascunho.';
     emit('curriculum-changed');
-  } catch (err) {
-    error.value = err.message || 'Erro ao cadastrar exercício.';
-  } finally {
-    busy.value = false;
-  }
+    return exPublished.value ? 'Exercício cadastrado e publicado na trilha.' : 'Exercício salvo como rascunho.';
+  });
 }
 
 async function toggleModule(mod) {
-  error.value = '';
+  clearMessages();
   try {
     await setModulePublished({
       professor: props.user,
@@ -321,7 +347,7 @@ async function toggleModule(mod) {
 }
 
 async function toggleExercise(ex) {
-  error.value = '';
+  clearMessages();
   try {
     await setExercisePublished({
       professor: props.user,
@@ -339,222 +365,309 @@ async function toggleExercise(ex) {
   <div class="screen">
     <header class="top-bar">
       <div class="top-bar-inner">
-        <h1 class="page-title">Gestão de Turmas & Conteúdo</h1>
+        <h1 class="page-title">Turmas</h1>
+        <button v-if="isProf" type="button" class="link-btn" @click="openSheet('class')">+ Nova turma</button>
       </div>
     </header>
 
     <div class="scroll-area">
       <div class="content">
-        <div v-if="!isProf" class="blocked-card">
-          <h2>Operação exclusiva de Professor</h2>
+        <div v-if="!isProf" class="card">
+          <h2 class="heading">Operação exclusiva de Professor</h2>
           <p class="muted">
-            Apenas usuários com perfil Professor autorizado podem criar turmas, vincular participantes ou cadastrar/publicar módulos e exercícios (RN03).
+            Apenas usuários com perfil Professor autorizado podem criar turmas, vincular monitores ou cadastrar/publicar módulos e exercícios (RN03).
           </p>
         </div>
 
         <template v-else>
           <p v-if="notice" class="notice-ok">{{ notice }}</p>
-          <p v-if="error" class="error-box">{{ error }}</p>
+          <p v-if="error && !sheet" class="error-box">{{ error }}</p>
 
-          <div class="grid-two">
-            <section class="card">
-              <h2 class="heading">1. Criar turma</h2>
-              <label class="label">Nome da turma</label>
-              <input v-model="className" class="input" placeholder="Ex.: ICD0002 - TADS Turma A" />
-              <label class="label">Semestre</label>
-              <input v-model="classTerm" class="input" placeholder="2026/2" />
-              <AppButton label="Criar turma" :disabled="busy" @click="handleCreateClass" />
+          <!-- Sem turmas -->
+          <section v-if="classes.length === 0" class="card empty">
+            <h2 class="heading">Crie sua primeira turma</h2>
+            <p class="muted">Ao criar a turma, o app gera um código para os alunos entrarem.</p>
+            <AppButton label="Criar turma" @click="openSheet('class')" />
+          </section>
 
-              <template v-if="classes.length > 0">
-                <label class="label" style="margin-top: 14px">Turma selecionada</label>
-                <select
-                  class="input"
-                  :value="activeClass?.id"
-                  @change="emit('select-class', $event.target.value)"
-                >
-                  <option v-for="cls in classes" :key="cls.id" :value="cls.id">
-                    {{ cls.name }} ({{ cls.term }})
-                  </option>
-                </select>
-              </template>
-            </section>
-
-            <section v-if="activeClass" class="card">
-              <h2 class="heading">2. Vincular participantes (@edu.udesc.br)</h2>
-              <label class="label">E-mails dos alunos (um por linha ou vírgula)</label>
-              <textarea v-model="studentEmailsInput" rows="3" class="input" placeholder="aluno@edu.udesc.br" />
-              <label class="label">E-mails dos monitores</label>
-              <textarea v-model="monitorEmailsInput" rows="2" class="input" placeholder="monitor@edu.udesc.br" />
-              <AppButton label="Salvar vínculos" :disabled="busy" @click="handleBindParticipants" />
-            </section>
-          </div>
-
-          <template v-if="activeClass">
-            <div class="grid-two">
-              <section class="card">
-                <h2 class="heading">3. Regra da nota de participação</h2>
-                <label class="label">Modelo de cálculo</label>
-                <select v-model="ruleMode" class="input">
-                  <option value="mastery_weighted">Maestria + Emblemas de metas (ponderado)</option>
-                  <option value="mastery_only">Somente emblemas de maestria</option>
-                </select>
-                <div class="row-three">
-                  <div>
-                    <label class="label">Nota máx.</label>
-                    <input v-model.number="ruleMaxScore" type="number" step="0.5" min="1" class="input" />
-                  </div>
-                  <div>
-                    <label class="label">Peso maestria</label>
-                    <input v-model.number="ruleMasteryWeight" type="number" step="0.1" min="0" class="input" />
-                  </div>
-                  <div>
-                    <label class="label">Peso metas</label>
-                    <input v-model.number="ruleBonusWeight" type="number" step="0.1" min="0" class="input" />
-                  </div>
-                </div>
-                <AppButton label="Salvar regra" variant="ghost" :disabled="busy" @click="handleSaveRule" />
-              </section>
-
-              <section class="card">
-                <h2 class="heading">4. Trilha inicial & Módulos</h2>
-                <p class="muted">Importe os 4 módulos padrão de Introdução ao Cálculo ou crie novos módulos e lições.</p>
-                <AppButton
-                  label="Importar trilha base ICD0002"
-                  variant="success"
-                  :disabled="busy"
-                  @click="handleSeedBase"
-                />
-
-                <div class="divider" />
-                <label class="label">Novo módulo</label>
-                <input v-model="modTitle" class="input" placeholder="Título do módulo" />
-                <input v-model="modDesc" class="input" placeholder="Descrição curta" style="margin-top: 8px" />
-                <input v-model="modBadge" class="input" placeholder="Nome do emblema de maestria" style="margin-top: 8px" />
-                <AppButton label="Criar módulo" :disabled="busy" @click="handleCreateModule" />
-
-                <template v-if="modules.length > 0">
-                  <div class="divider" />
-                  <label class="label">Nova lição em módulo</label>
-                  <select v-model="lessonModuleId" class="input">
-                    <option v-for="m in modules" :key="m.id" :value="m.id">{{ m.title }}</option>
-                  </select>
-                  <input v-model="lessonTitle" class="input" placeholder="Título da lição" style="margin-top: 8px" />
-                  <AppButton label="Criar lição" variant="ghost" :disabled="busy" @click="handleCreateLesson" />
+          <template v-else-if="activeClass">
+            <!-- Cabeçalho da turma -->
+            <section class="card class-head">
+              <label class="label" for="admin-class-select">Turma</label>
+              <select
+                id="admin-class-select"
+                class="input"
+                :value="activeClass.id"
+                @change="emit('select-class', $event.target.value)"
+              >
+                <option v-for="cls in classes" :key="cls.id" :value="cls.id">
+                  {{ cls.name }} ({{ cls.term }})
+                </option>
+              </select>
+              <div class="code-inline">
+                <span class="muted">Código:</span>
+                <template v-if="activeClass.joinCode">
+                  <strong class="code-small">{{ activeClass.joinCode }}</strong>
+                  <button type="button" class="link-btn" @click="copyCode">Copiar</button>
                 </template>
-              </section>
-            </div>
-
-            <section v-if="modules.length > 0" class="card">
-              <h2 class="heading">5. Cadastrar e publicar exercício</h2>
-              <div class="grid-two">
-                <div>
-                  <label class="label">Módulo</label>
-                  <select v-model="exModuleId" class="input">
-                    <option v-for="m in modules" :key="m.id" :value="m.id">{{ m.title }}</option>
-                  </select>
-                </div>
-                <div>
-                  <label class="label">Lição</label>
-                  <select v-model="exLessonId" class="input">
-                    <option v-for="l in lessonsForExModule" :key="l.id" :value="l.id">{{ l.title }}</option>
-                  </select>
-                </div>
+                <button v-else type="button" class="link-btn" :disabled="busy" @click="handleRegenerateCode">
+                  Gerar código
+                </button>
               </div>
-
-              <div class="grid-two">
-                <div>
-                  <label class="label">Tipo de questão</label>
-                  <select v-model="exType" class="input">
-                    <option value="mcq">Múltipla escolha (4 opções)</option>
-                    <option value="numeric">Resposta numérica / simplificada</option>
-                  </select>
-                </div>
-                <div class="check-wrap">
-                  <label class="check-label">
-                    <input v-model="exPublished" type="checkbox" />
-                    Publicar imediatamente para a turma
-                  </label>
-                  <label class="check-label">
-                    <input v-model="exUseGraph" type="checkbox" />
-                    Incluir gráfico cartesiano
-                  </label>
-                </div>
-              </div>
-
-              <label class="label">Enunciado</label>
-              <textarea v-model="exText" rows="2" class="input" placeholder="Ex.: Quanto vale f(2) para f(x) = 3x - 1?" />
-
-              <div v-if="exType === 'mcq'" class="grid-two">
-                <input v-model="exOptA" class="input" placeholder="Alternativa A" />
-                <input v-model="exOptB" class="input" placeholder="Alternativa B" />
-                <input v-model="exOptC" class="input" placeholder="Alternativa C" />
-                <input v-model="exOptD" class="input" placeholder="Alternativa D" />
-                <div>
-                  <label class="label">Alternativa correta</label>
-                  <select v-model.number="exAnswerIndex" class="input">
-                    <option :value="0">A</option>
-                    <option :value="1">B</option>
-                    <option :value="2">C</option>
-                    <option :value="3">D</option>
-                  </select>
-                </div>
-              </div>
-
-              <div v-else>
-                <label class="label">Respostas aceitas (separadas por vírgula)</label>
-                <input v-model="exAcceptedAnswers" class="input" placeholder="Ex.: 5, 5.0" />
-              </div>
-
-              <div v-if="exUseGraph" class="graph-config">
-                <label class="label">Configuração do gráfico</label>
-                <div class="row-three">
-                  <select v-model="exGraphKind" class="input">
-                    <option value="linear">Linear (ax + b)</option>
-                    <option value="quadratic">Quadrática (ax² + bx + c)</option>
-                    <option value="exponential">Exponencial (a·baseˣ + b)</option>
-                  </select>
-                  <input v-model.number="exGraphA" type="number" step="0.5" class="input" placeholder="a" />
-                  <input v-model.number="exGraphB" type="number" step="0.5" class="input" placeholder="b" />
-                  <input v-if="exGraphKind === 'quadratic'" v-model.number="exGraphC" type="number" step="0.5" class="input" placeholder="c" />
-                  <input v-if="exGraphKind === 'exponential'" v-model.number="exGraphBase" type="number" step="0.5" class="input" placeholder="base" />
-                </div>
-              </div>
-
-              <label class="label">Dica pedagógica (exibida ao errar)</label>
-              <input v-model="exHint" class="input" placeholder="Dica para ajudar o aluno a deduzir a resposta" />
-              <AppButton label="Salvar exercício" :disabled="busy || !exLessonId" @click="handleCreateExercise" />
             </section>
 
-            <section v-if="modules.length > 0" class="card">
-              <h2 class="heading">6. Módulos e exercícios da turma</h2>
-              <div v-for="m in modules" :key="m.id" class="mod-row">
-                <div class="mod-head">
-                  <div>
-                    <strong>{{ m.title }}</strong>
-                    <span class="badge-pub" :class="{ 'is-off': m.published === false }">
-                      {{ m.published === false ? 'Oculto' : 'Publicado' }}
-                    </span>
-                  </div>
-                  <button type="button" class="toggle-btn" @click="toggleModule(m)">
-                    {{ m.published === false ? 'Publicar módulo' : 'Ocultar módulo' }}
-                  </button>
+            <!-- Abas -->
+            <nav class="tabs" role="tablist" aria-label="Seções da turma">
+              <button
+                v-for="t in TABS"
+                :key="t.id"
+                type="button"
+                role="tab"
+                class="tab"
+                :class="{ 'is-active': section === t.id }"
+                :aria-selected="section === t.id"
+                @click="section = t.id"
+              >
+                {{ t.label }}
+              </button>
+            </nav>
+
+            <!-- Conteúdo -->
+            <template v-if="section === 'conteudo'">
+              <section v-if="modules.length === 0" class="card empty">
+                <h2 class="heading">Esta turma ainda não tem conteúdo</h2>
+                <p class="muted">Importe os 4 módulos padrão de Introdução ao Cálculo ou comece do zero.</p>
+                <AppButton label="Importar trilha base ICD0002" variant="success" :disabled="busy" @click="handleSeedBase" />
+                <AppButton label="Criar módulo" variant="ghost" :disabled="busy" @click="openSheet('module')" />
+              </section>
+
+              <template v-else>
+                <div class="toolbar">
+                  <span class="muted">{{ modules.length }} módulos • {{ lessonCount }} lições</span>
+                  <button type="button" class="pill-btn" @click="openSheet('module')">+ Módulo</button>
                 </div>
 
-                <div v-for="l in m.lessons" :key="l.id" class="lesson-block">
-                  <div class="lesson-title">{{ l.title }} ({{ (l.questions || []).length }} questões)</div>
-                  <div v-for="ex in l.questions" :key="ex.id" class="ex-row">
-                    <span class="ex-text">{{ ex.text }}</span>
-                    <button type="button" class="toggle-btn" @click="toggleExercise(ex)">
-                      {{ ex.published === false ? 'Publicar' : 'Publicado' }}
+                <section v-for="(m, mi) in modules" :key="m.id" class="card mod-card">
+                  <div class="mod-head">
+                    <div class="mod-title-wrap">
+                      <span class="eyebrow">MÓDULO {{ mi + 1 }}</span>
+                      <strong class="mod-title">{{ m.title }}</strong>
+                      <span class="badge-pub" :class="{ 'is-off': m.published === false }">
+                        {{ m.published === false ? 'Oculto' : 'Publicado' }}
+                      </span>
+                    </div>
+                    <button type="button" class="toggle-btn" @click="toggleModule(m)">
+                      {{ m.published === false ? 'Publicar' : 'Ocultar' }}
+                    </button>
+                  </div>
+
+                  <p v-if="(m.lessons || []).length === 0" class="muted">Nenhuma lição ainda.</p>
+
+                  <div v-for="l in m.lessons" :key="l.id" class="lesson-block">
+                    <div class="lesson-head">
+                      <span class="lesson-title">{{ l.title }}</span>
+                      <span class="muted">{{ (l.questions || []).length }} questões</span>
+                    </div>
+                    <div v-for="ex in l.questions" :key="ex.id" class="ex-row">
+                      <span class="ex-text" :class="{ 'is-off': ex.published === false }">{{ ex.text }}</span>
+                      <button type="button" class="toggle-btn" @click="toggleExercise(ex)">
+                        {{ ex.published === false ? 'Publicar' : 'Ocultar' }}
+                      </button>
+                    </div>
+                    <button
+                      type="button"
+                      class="add-row"
+                      @click="openSheet('exercise', { moduleId: m.id, lessonId: l.id })"
+                    >
+                      + Exercício
+                    </button>
+                  </div>
+
+                  <button type="button" class="add-row add-lesson" @click="openSheet('lesson', { moduleId: m.id })">
+                    + Lição neste módulo
+                  </button>
+                </section>
+              </template>
+            </template>
+
+            <!-- Pessoas -->
+            <template v-else-if="section === 'pessoas'">
+              <section class="card">
+                <h2 class="heading">Código da turma</h2>
+                <div class="code-box">
+                  <strong v-if="activeClass.joinCode" class="code-value">{{ activeClass.joinCode }}</strong>
+                  <span v-else class="muted">Esta turma ainda não tem código.</span>
+                  <div class="code-actions">
+                    <button v-if="activeClass.joinCode" type="button" class="pill-btn" @click="copyCode">Copiar</button>
+                    <button type="button" class="pill-btn" :disabled="busy" @click="handleRegenerateCode">
+                      {{ activeClass.joinCode ? 'Gerar novo código' : 'Gerar código' }}
                     </button>
                   </div>
                 </div>
+                <p class="muted">Os alunos digitam este código na aba Trilha para entrar na turma.</p>
+              </section>
+
+              <section class="card">
+                <h2 class="heading">Alunos ({{ studentEmails.length }})</h2>
+                <p v-if="studentEmails.length === 0" class="muted">
+                  Nenhum aluno entrou ainda. Compartilhe o código acima.
+                </p>
+                <ul v-else class="people-list">
+                  <li v-for="email in studentEmails" :key="email">{{ email }}</li>
+                </ul>
+              </section>
+
+              <section class="card">
+                <h2 class="heading">Monitores</h2>
+                <p class="muted">Monitores são vinculados por e-mail @edu.udesc.br.</p>
+                <label class="label" for="monitor-emails">E-mails (um por linha ou vírgula)</label>
+                <textarea
+                  id="monitor-emails"
+                  v-model="monitorEmailsInput"
+                  rows="3"
+                  class="input"
+                  placeholder="monitor@edu.udesc.br"
+                />
+                <AppButton label="Salvar monitores" :disabled="busy" @click="handleBindParticipants" />
+              </section>
+            </template>
+
+            <!-- Nota -->
+            <section v-else class="card">
+              <h2 class="heading">Regra da nota de participação</h2>
+              <p class="muted">
+                Emblemas de maestria (1 por módulo) e de metas formam a nota de cada aluno nesta turma.
+              </p>
+              <label class="label" for="rule-mode">Modelo de cálculo</label>
+              <select id="rule-mode" v-model="ruleMode" class="input">
+                <option value="mastery_weighted">Maestria + Emblemas de metas (ponderado)</option>
+                <option value="mastery_only">Somente emblemas de maestria</option>
+              </select>
+              <div class="row-three">
+                <div>
+                  <label class="label">Nota máx.</label>
+                  <input v-model.number="ruleMaxScore" type="number" step="0.5" min="1" class="input" inputmode="decimal" />
+                </div>
+                <div>
+                  <label class="label">Peso maestria</label>
+                  <input v-model.number="ruleMasteryWeight" type="number" step="0.1" min="0" class="input" inputmode="decimal" />
+                </div>
+                <div>
+                  <label class="label">Peso metas</label>
+                  <input v-model.number="ruleBonusWeight" type="number" step="0.1" min="0" class="input" inputmode="decimal" />
+                </div>
               </div>
+              <AppButton label="Salvar regra" :disabled="busy" @click="handleSaveRule" />
             </section>
           </template>
         </template>
       </div>
     </div>
+
+    <!-- Janelas de formulário -->
+    <AppSheet :open="sheet !== null" :title="SHEET_TITLES[sheet] || ''" @close="closeSheet">
+      <p v-if="error" class="error-box sheet-error">{{ error }}</p>
+
+      <template v-if="sheet === 'class'">
+        <label class="label" for="class-name">Nome da turma</label>
+        <input id="class-name" v-model="className" class="input" placeholder="Ex.: ICD0002 - TADS Turma A" />
+        <label class="label" for="class-term">Semestre</label>
+        <input id="class-term" v-model="classTerm" class="input" placeholder="2026/2" />
+      </template>
+
+      <template v-else-if="sheet === 'module'">
+        <label class="label" for="mod-title">Título do módulo</label>
+        <input id="mod-title" v-model="modTitle" class="input" placeholder="Ex.: Limites" />
+        <label class="label" for="mod-desc">Descrição curta</label>
+        <input id="mod-desc" v-model="modDesc" class="input" placeholder="Opcional" />
+        <label class="label" for="mod-badge">Nome do emblema de maestria</label>
+        <input id="mod-badge" v-model="modBadge" class="input" placeholder="Ex.: Mestre dos Limites" />
+      </template>
+
+      <template v-else-if="sheet === 'lesson'">
+        <label class="label" for="lesson-module">Módulo</label>
+        <select id="lesson-module" v-model="lessonModuleId" class="input">
+          <option v-for="m in modules" :key="m.id" :value="m.id">{{ m.title }}</option>
+        </select>
+        <label class="label" for="lesson-title">Título da lição</label>
+        <input id="lesson-title" v-model="lessonTitle" class="input" placeholder="Ex.: Limites laterais" />
+      </template>
+
+      <template v-else-if="sheet === 'exercise'">
+        <label class="label" for="ex-module">Módulo</label>
+        <select id="ex-module" v-model="exModuleId" class="input">
+          <option v-for="m in modules" :key="m.id" :value="m.id">{{ m.title }}</option>
+        </select>
+        <label class="label" for="ex-lesson">Lição</label>
+        <select id="ex-lesson" v-model="exLessonId" class="input">
+          <option v-for="l in lessonsForExModule" :key="l.id" :value="l.id">{{ l.title }}</option>
+        </select>
+
+        <label class="label" for="ex-type">Tipo de questão</label>
+        <select id="ex-type" v-model="exType" class="input">
+          <option value="mcq">Múltipla escolha (4 opções)</option>
+          <option value="numeric">Resposta numérica / simplificada</option>
+        </select>
+
+        <label class="label" for="ex-text">Enunciado</label>
+        <textarea id="ex-text" v-model="exText" rows="3" class="input" placeholder="Ex.: Quanto vale f(2) para f(x) = 3x - 1?" />
+
+        <template v-if="exType === 'mcq'">
+          <label class="label">Alternativas (toque na letra para marcar a correta)</label>
+          <div v-for="(key, i) in OPTION_KEYS" :key="key" class="opt-row">
+            <button
+              type="button"
+              class="opt-key"
+              :class="{ 'is-correct': exAnswerIndex === i }"
+              :aria-pressed="exAnswerIndex === i"
+              :aria-label="`Marcar ${key} como correta`"
+              @click="exAnswerIndex = i"
+            >
+              {{ key }}
+            </button>
+            <input v-model="exOptions[i]" class="input" :placeholder="`Alternativa ${key}`" />
+          </div>
+        </template>
+
+        <template v-else>
+          <label class="label" for="ex-accepted">Respostas aceitas (separadas por vírgula)</label>
+          <input id="ex-accepted" v-model="exAcceptedAnswers" class="input" placeholder="Ex.: 5, 5.0" />
+        </template>
+
+        <label class="label" for="ex-hint">Dica (exibida ao errar)</label>
+        <input id="ex-hint" v-model="exHint" class="input" placeholder="Dica para ajudar o aluno a deduzir a resposta" />
+
+        <label class="check-label">
+          <input v-model="exUseGraph" type="checkbox" />
+          Incluir gráfico cartesiano
+        </label>
+        <div v-if="exUseGraph" class="graph-config">
+          <select v-model="exGraphKind" class="input">
+            <option value="linear">Linear (ax + b)</option>
+            <option value="quadratic">Quadrática (ax² + bx + c)</option>
+            <option value="exponential">Exponencial (a·baseˣ + b)</option>
+          </select>
+          <div class="row-three">
+            <input v-model.number="exGraphA" type="number" step="0.5" class="input" placeholder="a" inputmode="decimal" />
+            <input v-model.number="exGraphB" type="number" step="0.5" class="input" placeholder="b" inputmode="decimal" />
+            <input v-if="exGraphKind === 'quadratic'" v-model.number="exGraphC" type="number" step="0.5" class="input" placeholder="c" inputmode="decimal" />
+            <input v-if="exGraphKind === 'exponential'" v-model.number="exGraphBase" type="number" step="0.5" class="input" placeholder="base" inputmode="decimal" />
+          </div>
+        </div>
+
+        <label class="check-label">
+          <input v-model="exPublished" type="checkbox" />
+          Publicar imediatamente para a turma
+        </label>
+      </template>
+
+      <template #footer>
+        <AppButton v-if="sheet === 'class'" label="Criar turma" :disabled="busy" @click="handleCreateClass" />
+        <AppButton v-else-if="sheet === 'module'" label="Criar módulo" :disabled="busy" @click="handleCreateModule" />
+        <AppButton v-else-if="sheet === 'lesson'" label="Criar lição" :disabled="busy || !lessonModuleId" @click="handleCreateLesson" />
+        <AppButton v-else-if="sheet === 'exercise'" label="Salvar exercício" :disabled="busy || !exLessonId" @click="handleCreateExercise" />
+      </template>
+    </AppSheet>
   </div>
 </template>
 
@@ -572,9 +685,13 @@ async function toggleExercise(ex) {
 }
 
 .top-bar-inner {
-  max-width: 1120px;
+  max-width: 820px;
   margin: 0 auto;
-  padding: 14px 16px;
+  padding: 12px 16px;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
 }
 
 .page-title {
@@ -590,36 +707,29 @@ async function toggleExercise(ex) {
 }
 
 .content {
-  max-width: 1120px;
+  max-width: 820px;
   margin: 0 auto;
   padding: 16px 16px 40px;
   display: flex;
   flex-direction: column;
-  gap: 16px;
-}
-
-.grid-two {
-  display: grid;
-  grid-template-columns: 1fr;
   gap: 14px;
 }
 
-.row-three {
-  display: grid;
-  grid-template-columns: repeat(3, 1fr);
-  gap: 8px;
-}
-
-.card,
-.blocked-card {
+.card {
   background: var(--card);
   border: 2px solid var(--border);
   border-radius: 18px;
   padding: 16px;
 }
 
+.card.empty {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+
 .heading {
-  margin: 0 0 10px;
+  margin: 0 0 8px;
   font-size: 17px;
   font-weight: 900;
   color: var(--text);
@@ -630,62 +740,131 @@ async function toggleExercise(ex) {
   font-size: 13px;
   font-weight: 800;
   color: var(--text);
-  margin: 10px 0 6px;
+  margin: 12px 0 6px;
 }
 
+/* 16px evita o zoom automático do iPhone ao focar o campo. */
 .input {
   width: 100%;
   border: 2px solid var(--border);
   border-radius: 12px;
-  padding: 10px 12px;
-  font-size: 14px;
+  padding: 11px 12px;
+  font-size: 16px;
   background: var(--surface);
   color: var(--text);
+  margin-bottom: 4px;
 }
 
-.check-wrap {
-  display: flex;
-  flex-direction: column;
-  justify-content: center;
-  gap: 8px;
-  padding-top: 12px;
+.muted {
+  color: var(--muted);
+  font-size: 13px;
+  margin: 0;
 }
 
-.check-label {
+.class-head .label {
+  margin-top: 0;
+}
+
+.code-inline {
   display: flex;
   align-items: center;
-  gap: 8px;
-  font-size: 13px;
-  font-weight: 700;
-}
-
-.graph-config {
+  gap: 10px;
   margin-top: 8px;
-  padding: 10px;
+}
+
+.code-small {
+  font-size: 16px;
+  letter-spacing: 3px;
+  color: var(--primary);
+}
+
+.tabs {
+  position: sticky;
+  top: 0;
+  z-index: 2;
+  display: grid;
+  grid-template-columns: repeat(3, 1fr);
+  gap: 4px;
+  padding: 4px;
   background: var(--surface);
-  border-radius: 12px;
+  border: 2px solid var(--border);
+  border-radius: 14px;
 }
 
-.divider {
-  height: 1px;
-  background: var(--border);
-  margin: 14px 0;
+.tab {
+  min-height: 42px;
+  border: none;
+  border-radius: 10px;
+  background: none;
+  font-size: 14px;
+  font-weight: 800;
+  color: var(--muted);
+  cursor: pointer;
 }
 
-.mod-row {
-  border-top: 1px solid var(--border);
-  padding: 12px 0;
+.tab.is-active {
+  background: var(--card);
+  color: var(--primary);
+  box-shadow: 0 1px 3px rgba(0, 0, 0, 0.08);
+}
+
+.toolbar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+
+.pill-btn {
+  min-height: 40px;
+  padding: 0 16px;
+  border-radius: 999px;
+  border: 2px solid var(--border);
+  background: var(--card);
+  color: var(--primary);
+  font-size: 14px;
+  font-weight: 800;
+  cursor: pointer;
+}
+
+.pill-btn:disabled {
+  opacity: 0.5;
+}
+
+.mod-card {
+  padding-bottom: 8px;
 }
 
 .mod-head {
   display: flex;
   justify-content: space-between;
-  align-items: center;
+  align-items: flex-start;
   gap: 8px;
+  margin-bottom: 6px;
+}
+
+.mod-title-wrap {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 4px 8px;
+  min-width: 0;
+}
+
+.eyebrow {
+  width: 100%;
+  font-size: 11px;
+  font-weight: 800;
+  letter-spacing: 1.2px;
+  color: var(--muted);
+}
+
+.mod-title {
+  font-size: 16px;
+  color: var(--text);
 }
 
 .badge-pub {
-  margin-left: 8px;
   padding: 2px 8px;
   border-radius: 999px;
   font-size: 11px;
@@ -700,11 +879,19 @@ async function toggleExercise(ex) {
 }
 
 .lesson-block {
-  margin: 8px 0 0 12px;
+  border-top: 1px solid var(--border);
+  padding: 10px 0 4px;
+}
+
+.lesson-head {
+  display: flex;
+  justify-content: space-between;
+  align-items: baseline;
+  gap: 8px;
 }
 
 .lesson-title {
-  font-size: 13px;
+  font-size: 14px;
   font-weight: 800;
   color: var(--primary);
 }
@@ -719,23 +906,155 @@ async function toggleExercise(ex) {
 }
 
 .ex-text {
-  font-size: 13px;
+  font-size: 14px;
   color: var(--text);
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+
+.ex-text.is-off {
+  color: var(--muted);
+  text-decoration: line-through;
 }
 
 .toggle-btn {
-  padding: 5px 10px;
-  border-radius: 8px;
+  flex-shrink: 0;
+  min-height: 36px;
+  padding: 0 12px;
+  border-radius: 10px;
   border: 1px solid var(--border);
-  font-size: 12px;
+  font-size: 13px;
   font-weight: 800;
   color: var(--primary);
   background: var(--card);
+  cursor: pointer;
 }
 
-.muted {
+.add-row {
+  width: 100%;
+  min-height: 40px;
+  margin-top: 6px;
+  border: 2px dashed var(--border);
+  border-radius: 10px;
+  background: none;
+  color: var(--primary);
+  font-size: 14px;
+  font-weight: 800;
+  cursor: pointer;
+}
+
+.add-lesson {
+  margin: 10px 0 8px;
+}
+
+.code-box {
+  margin-bottom: 10px;
+  padding: 14px;
+  border: 2px dashed var(--border);
+  border-radius: 12px;
+  background: var(--surface);
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 10px;
+}
+
+.code-value {
+  font-size: 32px;
+  font-weight: 900;
+  letter-spacing: 6px;
+  color: var(--primary);
+}
+
+.code-actions {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: center;
+  gap: 8px;
+}
+
+.people-list {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+}
+
+.people-list li {
+  padding: 10px 0;
+  border-bottom: 1px solid var(--border);
+  font-size: 14px;
+  color: var(--text);
+  overflow-wrap: anywhere;
+}
+
+.row-three {
+  display: grid;
+  grid-template-columns: repeat(3, 1fr);
+  gap: 8px;
+}
+
+.opt-row {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  margin-bottom: 6px;
+}
+
+.opt-row .input {
+  margin-bottom: 0;
+}
+
+.opt-key {
+  flex-shrink: 0;
+  width: 44px;
+  height: 44px;
+  border-radius: 12px;
+  border: 2px solid var(--border);
+  background: var(--card);
+  font-weight: 900;
   color: var(--muted);
-  font-size: 13px;
+  cursor: pointer;
+}
+
+.opt-key.is-correct {
+  border-color: var(--green);
+  background: var(--green-light);
+  color: var(--green-dark);
+}
+
+.check-label {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  min-height: 44px;
+  font-size: 14px;
+  font-weight: 700;
+}
+
+.check-label input {
+  width: 20px;
+  height: 20px;
+}
+
+.graph-config {
+  padding: 10px;
+  background: var(--surface);
+  border-radius: 12px;
+}
+
+.link-btn {
+  border: none;
+  background: none;
+  padding: 8px 0;
+  color: var(--primary);
+  font-weight: 800;
+  font-size: 14px;
+  cursor: pointer;
+}
+
+.link-btn:disabled {
+  opacity: 0.5;
+  cursor: default;
 }
 
 .notice-ok {
@@ -758,6 +1077,10 @@ async function toggleExercise(ex) {
   margin: 0;
 }
 
+.sheet-error {
+  margin-top: 12px;
+}
+
 @media (min-width: 768px) {
   .top-bar-inner {
     padding: 14px 28px;
@@ -765,10 +1088,6 @@ async function toggleExercise(ex) {
 
   .content {
     padding: 24px 28px 48px;
-  }
-
-  .grid-two {
-    grid-template-columns: repeat(2, 1fr);
   }
 }
 </style>

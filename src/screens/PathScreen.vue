@@ -15,11 +15,35 @@ const props = defineProps({
   classes: { type: Array, default: () => [] },
   activeClassId: { type: String, default: null },
   loading: { type: Boolean, default: false },
+  canJoin: { type: Boolean, default: false },
+  // Recebe o código e retorna uma Promise; rejeita com a mensagem de erro.
+  joinClass: { type: Function, default: null },
 });
 
 const emit = defineEmits(['open-lesson', 'select-class']);
 
 const notice = ref('');
+
+const joinOpen = ref(false);
+const joinCode = ref('');
+const joinBusy = ref(false);
+const joinError = ref('');
+
+async function submitJoin() {
+  if (!props.joinClass || joinBusy.value) return;
+  joinError.value = '';
+  joinBusy.value = true;
+  try {
+    await props.joinClass(joinCode.value);
+    joinCode.value = '';
+    joinOpen.value = false;
+    notice.value = 'Você entrou na turma!';
+  } catch (err) {
+    joinError.value = err?.message || 'Não foi possível entrar na turma.';
+  } finally {
+    joinBusy.value = false;
+  }
+}
 
 const allLessons = computed(() => flattenLessons(props.modules));
 const currentId = computed(() => allLessons.value.find((l) => !props.progress.completed[l.id])?.id);
@@ -74,7 +98,46 @@ function handleTrophyPress(m, done) {
               {{ cls.name }} ({{ cls.term }})
             </option>
           </select>
+          <button
+            v-if="canJoin && !joinOpen"
+            type="button"
+            class="join-toggle"
+            @click="joinOpen = true"
+          >
+            + Entrar com código
+          </button>
         </div>
+
+        <form
+          v-if="canJoin && (joinOpen || (!loading && classes.length === 0))"
+          class="join-card"
+          @submit.prevent="submitJoin"
+        >
+          <label class="class-label" for="join-code-input">Código da turma</label>
+          <div class="join-row">
+            <input
+              id="join-code-input"
+              v-model="joinCode"
+              class="join-input"
+              maxlength="8"
+              autocomplete="off"
+              placeholder="Ex.: K7MQ2P"
+              @input="joinCode = joinCode.toUpperCase()"
+            />
+            <button type="submit" class="join-btn" :disabled="joinBusy || !joinCode.trim()">
+              {{ joinBusy ? 'Entrando...' : 'Entrar' }}
+            </button>
+            <button
+              v-if="classes.length > 0"
+              type="button"
+              class="join-cancel"
+              @click="joinOpen = false; joinError = ''"
+            >
+              Cancelar
+            </button>
+          </div>
+          <p v-if="joinError" class="join-error">{{ joinError }}</p>
+        </form>
 
         <button v-if="notice" type="button" class="notice" @click="notice = ''">
           <AppIcon name="lock-closed" :size="16" :color="colors.body" />
@@ -90,7 +153,7 @@ function handleTrophyPress(m, done) {
           <img :src="mascots.lendo" alt="Mascote lendo" class="empty-mascot" />
           <h2 class="empty-title">Nenhuma turma vinculada</h2>
           <p class="empty-copy">
-            Sua conta institucional foi confirmada, mas ainda não está vinculada a uma turma. Solicite ao professor o vínculo do seu e-mail <strong>@edu.udesc.br</strong>.
+            Sua conta ainda não está em nenhuma turma. Peça o <strong>código da turma</strong> ao professor e digite acima.
           </p>
         </div>
 
@@ -228,6 +291,68 @@ function handleTrophyPress(m, done) {
   font-weight: 700;
   color: var(--text);
   background: var(--card);
+}
+
+.join-toggle,
+.join-cancel {
+  border: none;
+  background: none;
+  color: var(--primary);
+  font-weight: 800;
+  font-size: 13px;
+  cursor: pointer;
+  white-space: nowrap;
+}
+
+.join-card {
+  margin-bottom: 14px;
+  background: var(--surface);
+  border: 2px solid var(--border);
+  border-radius: 14px;
+  padding: 12px;
+}
+
+.join-row {
+  display: flex;
+  gap: 8px;
+  margin-top: 6px;
+  align-items: center;
+}
+
+.join-input {
+  flex: 1;
+  min-width: 0;
+  border: 1px solid var(--border);
+  border-radius: 10px;
+  padding: 10px 12px;
+  font-size: 18px;
+  font-weight: 800;
+  letter-spacing: 3px;
+  text-transform: uppercase;
+  color: var(--text);
+  background: var(--card);
+}
+
+.join-btn {
+  border: none;
+  border-radius: 10px;
+  padding: 10px 16px;
+  font-weight: 800;
+  color: #fff;
+  background: var(--primary);
+  cursor: pointer;
+}
+
+.join-btn:disabled {
+  opacity: 0.5;
+  cursor: default;
+}
+
+.join-error {
+  margin: 8px 0 0;
+  color: #991b1b;
+  font-size: 13px;
+  font-weight: 700;
 }
 
 .empty-state {

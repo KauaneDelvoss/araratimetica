@@ -5,10 +5,18 @@ service cloud.firestore {
       return request.auth != null;
     }
 
+    // Alunos: @edu.udesc.br. Professores: @udesc.br.
     function hasInstitutionalDomain() {
       return isSignedIn()
         && request.auth.token.email != null
-        && request.auth.token.email.matches('^[^\\s@]+@edu\\.udesc\\.br$');
+        && request.auth.token.email.lower().matches('^[^\\s@]+@(edu\\.)?udesc\\.br$');
+    }
+
+    // E-mail de servidor da UDESC (@udesc.br, sem "edu.") é professor automaticamente.
+    function hasProfessorDomain() {
+      return isSignedIn()
+        && request.auth.token.email != null
+        && request.auth.token.email.lower().matches('^[^\\s@]+@udesc\\.br$');
     }
 
     function userEmailLower() {
@@ -30,9 +38,9 @@ service cloud.firestore {
         );
     }
 
-    // Acesso básico: e-mail institucional logado (sem exigir confirmação de e-mail para leitura/uso vinculado)
+    // Acesso básico: e-mail institucional logado E confirmado (ou claim de bypass definida no servidor)
     function isInstitutionalUser() {
-      return hasInstitutionalDomain() || isTempBypassUser();
+      return isInstitutionalVerified();
     }
 
     function userPath(uid) {
@@ -59,7 +67,12 @@ service cloud.firestore {
 
     function isProfessor() {
       return isInstitutionalVerified()
-        && (request.auth.token.role == 'professor' || userRole() == 'professor' || hasProfessorGrant());
+        && (
+          hasProfessorDomain()
+          || request.auth.token.role == 'professor'
+          || userRole() == 'professor'
+          || hasProfessorGrant()
+        );
     }
 
     function classPath(classId) {
@@ -98,6 +111,16 @@ service cloud.firestore {
         );
     }
 
+    function classJoinPath(classId) {
+      return /databases/$(database)/documents/classJoins/$(classId + '_' + request.auth.uid);
+    }
+
+    // Turma sem código, ou com código cujo registro em classCodes (após a escrita) aponta para ela.
+    function joinCodeMatches(classId) {
+      return request.resource.data.get('joinCode', null) == null
+        || getAfter(/databases/$(database)/documents/classCodes/$(request.resource.data.joinCode)).data.classId == classId;
+    }
+
     function canAccessClass(classId) {
       return isClassProfessor(classId) || isClassMonitor(classId) || isClassStudent(classId);
     }
@@ -108,10 +131,9 @@ service cloud.firestore {
 
     // Usuários: perfil privado; criação inicial nunca permite auto-promoção arbitrária.
     match /users/{uid} {
-      allow read: if isSignedIn() && (
-        request.auth.uid == uid
-        || isProfessor()
-      );
+      // Só o próprio usuário lê o perfil. O professor vê os alunos pelo classProgress
+      // da turma dele, que já é restrito à equipe da turma.
+      allow read: if isSignedIn() && request.auth.uid == uid;
 
       allow create: if isSignedIn()
         && request.auth.uid == uid
@@ -121,7 +143,7 @@ service cloud.firestore {
           request.resource.data.role == 'aluno'
           || (
             request.resource.data.role == 'professor'
-            && (request.auth.token.role == 'professor' || hasProfessorGrant())
+            && (hasProfessorDomain() || request.auth.token.role == 'professor' || hasProfessorGrant())
           )
         );
 
@@ -130,14 +152,15 @@ service cloud.firestore {
         && request.resource.data.uid == resource.data.uid
         && (
           request.resource.data.role == resource.data.role
-          || (request.resource.data.role == 'professor' && (request.auth.token.role == 'professor' || hasProfessorGrant()))
+          || (request.resource.data.role == 'professor' && (hasProfessorDomain() || request.auth.token.role == 'professor' || hasProfessorGrant()))
           || (request.resource.data.role == 'monitor' && userEmailLower() != '' && exists(roleGrantPath(userEmailLower())) && get(roleGrantPath(userEmailLower())).data.role == 'monitor')
         );
     }
 
     // Concessões pré-autorizadas de papel (professor/monitor).
     match /roleGrants/{emailLower} {
-      allow read: if isInstitutionalUser() && ((userEmailLower() != '' && userEmailLower() == emailLower) || isProfessor());
+      // Cada pessoa lê só o próprio convite.
+      allow read: if isInstitutionalUser() && userEmailLower() != '' && userEmailLower() == emailLower;
       allow create, update: if isProfessor() && request.resource.data.role == 'monitor';
       allow delete: if isProfessor() && resource.data.role == 'monitor';
     }
@@ -153,10 +176,24 @@ service cloud.firestore {
       );
 
       allow create: if isProfessor()
-        && request.resource.data.professorId == request.auth.uid;
+        && request.resource.data.professorId == request.auth.uid
+        && joinCodeMatches(classId);
 
       allow update: if (
         isProfessor() && resource.data.professorId == request.auth.uid
+        && (
+          request.resource.data.get('joinCode', null) == resource.data.get('joinCode', null)
+          || joinCodeMatches(classId)
+        )
+      ) || (
+        // Aluno entra pelo código: só pode se adicionar, e precisa do registro em classJoins com o código atual.
+        isInstitutionalUser()
+        && request.resource.data.diff(resource.data).affectedKeys().hasOnly(['studentIds', 'studentEmails', 'updatedAt'])
+        && request.resource.data.get('studentIds', []).toSet() == resource.data.get('studentIds', []).toSet().union([request.auth.uid].toSet())
+        && request.resource.data.get('studentEmails', []).toSet() == resource.data.get('studentEmails', []).toSet().union([userEmailLower()].toSet())
+        && resource.data.get('joinCode', '') != ''
+        && existsAfter(classJoinPath(classId))
+        && getAfter(classJoinPath(classId)).data.code == resource.data.joinCode
       ) || (
         isInstitutionalUser()
         && request.resource.data.diff(resource.data).affectedKeys().hasOnly(['studentIds', 'monitorIds', 'updatedAt'])
@@ -167,6 +204,31 @@ service cloud.firestore {
       );
 
       allow delete: if isProfessor() && resource.data.professorId == request.auth.uid;
+    }
+
+    // Códigos de turma: qualquer usuário verificado consulta um código específico (get),
+    // mas não lista. Só o professor da turma cria/apaga, junto com a turma.
+    match /classCodes/{code} {
+      allow get: if isInstitutionalUser();
+      allow list: if false;
+      allow create: if isProfessor()
+        && request.resource.data.code == code
+        && request.resource.data.professorId == request.auth.uid
+        && getAfter(classPath(request.resource.data.classId)).data.professorId == request.auth.uid
+        && getAfter(classPath(request.resource.data.classId)).data.joinCode == code;
+      allow update: if false;
+      allow delete: if isProfessor() && resource.data.professorId == request.auth.uid;
+    }
+
+    // Registro de entrada por código (prova para a regra de classes que o aluno digitou o código válido).
+    match /classJoins/{joinId} {
+      allow read: if isSignedIn() && resource.data.uid == request.auth.uid;
+      allow create, update: if isInstitutionalUser()
+        && request.resource.data.uid == request.auth.uid
+        && joinId == request.resource.data.classId + '_' + request.auth.uid
+        && exists(/databases/$(database)/documents/classCodes/$(request.resource.data.code))
+        && get(/databases/$(database)/documents/classCodes/$(request.resource.data.code)).data.classId == request.resource.data.classId;
+      allow delete: if false;
     }
 
     // Progresso consolidado por turma.

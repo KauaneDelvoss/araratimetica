@@ -58,6 +58,33 @@ export function normalizeDailyStats(profile = {}, todayKey = getLocalDateKey()) 
   };
 }
 
+// Progresso exibido para a turma ativa: lições, XP e lições perfeitas vêm do
+// classProgress da turma; ofensiva e missões diárias continuam globais (perfil).
+export function buildClassProgressState(profile = {}, classProgress = null, todayKey = getLocalDateKey()) {
+  const lastPracticeDate = classProgress?.lastPracticeDate || null;
+  return buildProgressState(
+    {
+      ...profile,
+      completedLessons: classProgress?.completedLessons || {},
+      xp: Number(classProgress?.xp || 0),
+      perfectCount: Number(classProgress?.perfectCount || 0),
+      streak: effectiveStreak(classProgress?.streak, lastPracticeDate, todayKey),
+      lastPracticeDate,
+    },
+    todayKey
+  );
+}
+
+// Ofensiva vale enquanto a última prática foi hoje ou ontem; depois disso é 0.
+// Registros sem lastPracticeDate (gravados antes da ofensiva por turma) contam como 0.
+export function effectiveStreak(streak, lastPracticeDate, todayKey = getLocalDateKey()) {
+  if (!lastPracticeDate) return 0;
+  if (lastPracticeDate === todayKey || lastPracticeDate === addDaysToDateKey(todayKey, -1)) {
+    return Number(streak || 0);
+  }
+  return 0;
+}
+
 export function buildProgressState(profile = {}, todayKey = getLocalDateKey()) {
   const daily = normalizeDailyStats(profile, todayKey);
   return {
@@ -73,6 +100,9 @@ export function buildProgressState(profile = {}, todayKey = getLocalDateKey()) {
 // RF08 – Emblemas de maestria (por módulo) e metas de engajamento.
 export function getBadges(progress, tickets = [], moduleList = []) {
   const completed = progress.completed || {};
+  // Só contam lições da turma em questão (moduleList), mesmo que o mapa traga outras.
+  const classLessonIds = new Set(moduleList.flatMap((m) => (m.lessons || []).map((l) => l.id)));
+  const completedInClass = Object.keys(completed).filter((id) => completed[id] && classLessonIds.has(id));
   return [
     ...moduleList.map((m) => ({
       id: `b_${m.id}`,
@@ -90,7 +120,7 @@ export function getBadges(progress, tickets = [], moduleList = []) {
       icon: 'footsteps',
       color: '#E53935',
       mastery: false,
-      earned: Object.keys(completed).length > 0,
+      earned: completedInClass.length > 0,
     },
     {
       id: 'perfect',

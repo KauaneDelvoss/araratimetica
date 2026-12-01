@@ -27,6 +27,7 @@ const props = defineProps({
   tickets: { type: Array, required: true },
   modules: { type: Array, default: () => [] },
   participationRule: { type: Object, default: null },
+  classProgress: { type: Object, default: null },
   helpSubmitting: { type: Boolean, default: false },
   helpError: { type: String, default: '' },
 });
@@ -132,6 +133,7 @@ async function check() {
       rawAnswer,
       wrongHere: wrongHere.value,
       idempotencyKey: pendingIdempotencyKey.value,
+      classProgress: props.classProgress,
     });
 
     clearDraft('answer', props.user.uid, draftScopeKey());
@@ -219,6 +221,7 @@ async function finishAndSave() {
       modules: props.modules,
       tickets: props.tickets,
       participationRule: props.participationRule,
+      classProgress: props.classProgress,
     });
     emit('finish', updatedProgress);
   } catch (err) {

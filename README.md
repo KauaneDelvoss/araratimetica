@@ -4,7 +4,7 @@ Esboço (**Vue 3 + Vite**) de um app gamificado de matemática para Introdução
 
 ## Executar
 
-Com Node.js LTS instalado:
+Com Node.js 24.12 ou mais novo (exigido pelo SDK do Firebase) instalado:
 
 ```sh
 npm install
@@ -37,7 +37,7 @@ Cada componente fica em um arquivo separado:
 
 | Wireframe | Arquivo | O que faz |
 |---|---|---|
-| Cadastro | `src/screens/LoginScreen.vue` | Nome, e-mail `@edu.udesc.br` (RN01) e senha; confirmação por e-mail simulada (RF02) |
+| Cadastro | `src/screens/LoginScreen.vue` | Nome, e-mail `@edu.udesc.br` ou `@udesc.br` (RN01) e senha; confirmação por e-mail simulada (RF02) |
 | Tela 1 – Trilha | `src/screens/PathScreen.vue` | Caminho sinuoso com lições bloqueadas, disponíveis e concluídas (RF04, RN02); ofensiva, XP e emblemas no topo |
 | Tela 2 – Missões | `src/screens/QuestsScreen.vue` | Boas-vindas com mascote, missões diárias (RF09) e próximas lições |
 | Tela 3 – Emblemas | `src/screens/QuestsScreen.vue` | Grade de emblemas de maestria e de metas (RF08) |
@@ -53,6 +53,38 @@ O conteúdo fica em `src/data.js`: 4 módulos (Fundamentos, Equações, Funçõe
 
 ## Integração Firebase
 
-- Autenticação institucional (`@edu.udesc.br`) com verificação de e-mail via Firebase Auth (`src/services/authService.js`).
+- Autenticação institucional (`@edu.udesc.br` para alunos, `@udesc.br` para professores) com verificação de e-mail via Firebase Auth (`src/services/authService.js`).
 - Persistência em Cloud Firestore (`users`, `roleGrants`, `classes`, `classProgress`, `modules`, `lessons`, `exercises`, `attempts`, `helpTickets`) com regras em `firestore.rules` e índices em `firestore.indexes.json`.
-- Copie `.env.example` para `.env`, preencha `VITE_FIREBASE_*` (também no painel da Vercel), aplique `firebase deploy --only firestore:rules,firestore:indexes` e opcionalmente execute `node scripts/seedFirestore.mjs`.
+- Notas, XP, ofensiva e emblemas são calculados por turma (`classProgress/{turma}_{aluno}`). Só as missões diárias valem para a conta toda.
+
+### Configuração
+
+1. Copie `.env.example` para `.env` e preencha `VITE_FIREBASE_*` com os dados do app Web (console do Firebase → Configurações do projeto). No GitHub, cadastre as mesmas variáveis como secrets, junto com `FIREBASE_SERVICE_ACCOUNT_ARARATIMETICA`.
+2. No console, ative o login por **E-mail/senha** em Authentication → Método de login.
+3. Publique regras e índices:
+   ```sh
+   npm install -g firebase-tools
+   firebase login
+   firebase deploy --only firestore:rules,firestore:indexes
+   ```
+
+### Entrada na turma por código
+
+- Ao criar uma turma, o app gera um código de 6 caracteres (sem 0/O e 1/I/L). Ele aparece na aba Turmas, com os botões "Copiar" e "Gerar novo código". Gerar um novo código invalida o anterior; turmas antigas sem código ganham um pelo mesmo botão.
+- O aluno digita o código na aba Trilha ("+ Entrar com código"). Precisa estar com o e-mail confirmado.
+- Coleções: `classCodes/{código}` aponta para a turma (só consulta direta, sem listagem) e `classJoins/{turma}_{aluno}` registra a entrada; as regras só deixam o aluno se adicionar à turma se esse registro tiver o código atual.
+- Alunos só entram pelo código. A lista de e-mails na aba Turmas ficou apenas para monitores.
+
+### Professores
+
+Quem se cadastra com e-mail **`@udesc.br`** (servidor da UDESC) entra como professor automaticamente; **`@edu.udesc.br`** entra como aluno. Ninguém precisa mexer no banco: as regras do Firestore leem o e-mail do token do Firebase Auth e só liberam as ações de professor depois que o e-mail é confirmado.
+
+- Monitores continuam sendo alunos (`@edu.udesc.br`) vinculados pelo professor na aba Turmas → Pessoas.
+- Concessões antigas em `roleGrants` (`role: "professor"`) e a custom claim `role: "professor"` continuam valendo, para casos de exceção.
+
+Contas de teste que precisam pular a confirmação de e-mail usam a custom claim `skipEmailVerification: true`, definida pelo Admin SDK (`admin.auth().setCustomUserClaims(uid, { skipEmailVerification: true })`). Não existe mais senha fixa para isso.
+
+### Deploy
+
+- Manual: `npm run build` e `firebase deploy --only hosting`.
+- Automático: push na branch `dev` publica no canal `live`; pull requests geram um link de preview.

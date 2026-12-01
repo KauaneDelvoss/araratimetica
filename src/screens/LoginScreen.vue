@@ -59,7 +59,7 @@ async function submit() {
     return;
   }
   if (!isInstitutionalEmail(cleanEmail)) {
-    error.value = 'Use seu e-mail institucional (@edu.udesc.br).';
+    error.value = 'Use seu e-mail institucional (@edu.udesc.br para alunos ou @udesc.br para professores).';
     return;
   }
   if (password.value.length < 6) {
@@ -103,7 +103,7 @@ async function verifyNow() {
   try {
     const res = await checkVerificationAndSync();
     if (res.status === 'pending_verification') {
-      error.value = 'E-mail ainda não confirmado. Abra o link enviado para sua caixa @edu.udesc.br.';
+      error.value = 'E-mail ainda não confirmado. Abra o link enviado para seu e-mail institucional.';
       return;
     }
     localPendingEmail.value = '';
@@ -224,6 +224,7 @@ async function backToLogin() {
           placeholder="voce@edu.udesc.br"
           class="input"
         />
+        <p class="email-hint">Alunos: @edu.udesc.br • Professores: @udesc.br</p>
 
         <label class="label" for="login-password">Senha</label>
         <input
@@ -250,6 +251,12 @@ async function backToLogin() {
 </template>
 
 <style scoped>
+.email-hint {
+  margin: 6px 0 0;
+  font-size: 12px;
+  color: var(--muted);
+}
+
 .login-page {
   flex: 1;
   overflow-y: auto;

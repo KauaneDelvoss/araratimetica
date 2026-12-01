@@ -21,21 +21,30 @@ import {
 import { auth, db, hasFirebaseConfig, requireFirebase } from '../config/firebase';
 import { getLocalDateKey } from './gamificationService';
 
-export const INSTITUTIONAL_EMAIL_RE = /^[^\s@]+@edu\.udesc\.br$/i;
-export const TEMP_BYPASS_PASSWORD = 'TempPass123!';
+// Alunos usam @edu.udesc.br; professores usam @udesc.br.
+export const STUDENT_EMAIL_RE = /^[^\s@]+@edu\.udesc\.br$/i;
+export const PROFESSOR_EMAIL_RE = /^[^\s@]+@udesc\.br$/i;
+export const INSTITUTIONAL_EMAIL_HINT = '@edu.udesc.br (alunos) ou @udesc.br (professores)';
 
-export function isInstitutionalEmail(email) {
-  return INSTITUTIONAL_EMAIL_RE.test(String(email || '').trim());
+export function isStudentEmail(email) {
+  return STUDENT_EMAIL_RE.test(String(email || '').trim());
 }
 
-function hasVerificationBypass(firebaseUser, tokenResult, password = '') {
+export function isProfessorEmail(email) {
+  return PROFESSOR_EMAIL_RE.test(String(email || '').trim());
+}
+
+export function isInstitutionalEmail(email) {
+  return isStudentEmail(email) || isProfessorEmail(email);
+}
+
+// Só pula a confirmação de e-mail com custom claim definida no servidor (Admin SDK).
+function hasVerificationBypass(firebaseUser, tokenResult) {
   const claimBypass =
     tokenResult?.claims?.skipEmailVerification === true ||
     tokenResult?.claims?.tempBypass === true;
-  const passwordBypass =
-    typeof password === 'string' && password === TEMP_BYPASS_PASSWORD;
 
-  return Boolean(firebaseUser?.emailVerified || claimBypass || passwordBypass);
+  return Boolean(firebaseUser?.emailVerified || claimBypass);
 }
 
 export function mapAuthError(err) {
@@ -64,6 +73,11 @@ async function resolveGrantedRole(firebaseUser) {
   const claimRole = tokenResult?.claims?.role;
   if (claimRole === 'professor' || claimRole === 'monitor') {
     return claimRole;
+  }
+
+  // E-mail @udesc.br (servidor da UDESC) é professor automaticamente.
+  if (isProfessorEmail(emailLower)) {
+    return 'professor';
   }
 
   try {
@@ -99,7 +113,7 @@ export async function syncVerifiedUserProfile(firebaseUser, isVerifiedEffective 
   requireFirebase();
   const emailLower = String(firebaseUser.email || '').trim().toLowerCase();
   if (!isInstitutionalEmail(emailLower)) {
-    throw new Error('Acesso restrito ao e-mail institucional (@edu.udesc.br).');
+    throw new Error(`Acesso restrito ao e-mail institucional (${INSTITUTIONAL_EMAIL_HINT}).`);
   }
 
   const userRef = doc(db, 'users', firebaseUser.uid);
@@ -170,7 +184,7 @@ export async function registerInstitutional({ name, email, password }) {
 
   if (!cleanName) throw new Error('Informe seu nome.');
   if (!isInstitutionalEmail(cleanEmail)) {
-    throw new Error('Use seu e-mail institucional (@edu.udesc.br).');
+    throw new Error(`Use seu e-mail institucional (${INSTITUTIONAL_EMAIL_HINT}).`);
   }
   if (!password || password.length < 6) {
     throw new Error('A senha precisa ter pelo menos 6 caracteres.');
@@ -186,7 +200,7 @@ export async function registerInstitutional({ name, email, password }) {
       uid: cred.user.uid,
       name: cleanName,
       email: cleanEmail,
-      role: 'aluno',
+      role: isProfessorEmail(cleanEmail) ? 'professor' : 'aluno',
       emailVerified: false,
       classIds: [],
       activeClassId: null,
@@ -216,7 +230,7 @@ export async function loginInstitutional({ email, password }) {
   const cleanEmail = String(email || '').trim().toLowerCase();
 
   if (!isInstitutionalEmail(cleanEmail)) {
-    throw new Error('Use seu e-mail institucional (@edu.udesc.br).');
+    throw new Error(`Use seu e-mail institucional (${INSTITUTIONAL_EMAIL_HINT}).`);
   }
   if (!password) {
     throw new Error('Informe sua senha.');
@@ -228,7 +242,7 @@ export async function loginInstitutional({ email, password }) {
 
     // Refresh token to obtain latest custom claims
     const tokenResult = await cred.user.getIdTokenResult(true);
-    const allowed = hasVerificationBypass(cred.user, tokenResult, password);
+    const allowed = hasVerificationBypass(cred.user, tokenResult);
 
     if (!allowed) {
       return { status: 'pending_verification', email: cleanEmail, firebaseUser: cred.user };
@@ -292,7 +306,7 @@ export function subscribeAuthSession(callback) {
       await reload(firebaseUser);
       if (!isInstitutionalEmail(firebaseUser.email)) {
         await signOut(auth);
-        callback({ status: 'signed_out', error: 'Acesso permitido apenas para @edu.udesc.br.' });
+        callback({ status: 'signed_out', error: 'Acesso permitido apenas para e-mails @edu.udesc.br ou @udesc.br.' });
         return;
       }
       // Refresh token to get latest custom claims (e.g. skipEmailVerification / tempBypass)

@@ -4,6 +4,8 @@ import AppIcon from '../components/AppIcon.vue';
 import ProfileStatCard from '../components/ProfileStatCard.vue';
 import { colors, mascots } from '../theme';
 import { getClassAnalytics } from '../services/classService';
+import { downloadCsv, slugify, toCsv } from '../utils/csv';
+import { getLocalDateKey } from '../services/gamificationService';
 
 const props = defineProps({
   user: { type: Object, required: true },
@@ -23,30 +25,85 @@ const activeClass = computed(() =>
   props.classes.find((c) => c.id === props.activeClassId) || props.classes[0] || null
 );
 
+// Os módulos chegam do App depois da troca de turma. Enquanto a lista ainda for
+// de outra turma, o cálculo daria nota errada (ex.: 2,00), então esperamos.
+const modulesMatchClass = computed(() => {
+  const classId = activeClass.value?.id;
+  return props.modules.every((m) => !m.classId || m.classId === classId);
+});
+
+let requestSeq = 0;
+
+// Planilha com e-mail, nota e pontos de cada aluno da turma selecionada.
+function exportSpreadsheet() {
+  if (!analytics.value || !activeClass.value) return;
+  const headers = [
+    'Nome',
+    'E-mail',
+    'Nota de participação',
+    'XP',
+    'Emblemas de maestria',
+    'Emblemas de metas',
+    'Lições concluídas',
+    'Total de lições',
+    'Conclusão (%)',
+    'Ofensiva (dias)',
+    'Situação',
+  ];
+  const rows = [...analytics.value.students]
+    .sort((a, b) => String(a.email).localeCompare(String(b.email)))
+    .map((st) => [
+      st.inactive ? '' : st.name,
+      st.email,
+      st.participation.score,
+      st.xp,
+      `${st.participation.masteryEarned}/${st.participation.masteryTotal}`,
+      `${st.participation.goalEarned}/${st.participation.goalTotal}`,
+      st.completedCount,
+      st.totalLessons,
+      st.completionPct,
+      st.streak,
+      st.inactive ? 'Sem atividade' : 'Ativo',
+    ]);
+  const cls = activeClass.value;
+  downloadCsv(`notas-${slugify(cls.name)}-${getLocalDateKey()}.csv`, toCsv(headers, rows));
+}
+
 async function loadPanel() {
   error.value = '';
   if (!activeClass.value) {
     analytics.value = null;
     return;
   }
+  if (!modulesMatchClass.value) {
+    analytics.value = null;
+    return;
+  }
+  const seq = ++requestSeq;
   loading.value = true;
   try {
-    analytics.value = await getClassAnalytics({
+    const result = await getClassAnalytics({
       viewer: props.user,
       classDoc: activeClass.value,
       modules: props.modules,
       exercises: props.exercises,
     });
+    // Descarta respostas de chamadas antigas que terminaram depois da mais recente.
+    if (seq === requestSeq) analytics.value = result;
   } catch (err) {
-    analytics.value = null;
-    error.value = err.message || 'Erro ao carregar painel de acompanhamento.';
+    if (seq === requestSeq) {
+      analytics.value = null;
+      error.value = err.message || 'Erro ao carregar painel de acompanhamento.';
+    }
   } finally {
-    loading.value = false;
+    if (seq === requestSeq) loading.value = false;
   }
 }
 
+// Observa as listas em si (não só o tamanho): turmas diferentes podem ter o
+// mesmo número de módulos, e aí a troca não recarregava o painel.
 watch(
-  [() => activeClass.value?.id, () => props.modules.length, () => props.exercises.length],
+  [() => activeClass.value?.id, () => props.modules, () => props.exercises],
   loadPanel,
   { immediate: true }
 );
@@ -57,10 +114,21 @@ watch(
     <header class="top-bar">
       <div class="top-bar-inner">
         <h1 class="page-title">Painel de Acompanhamento</h1>
-        <button type="button" class="refresh-btn" :disabled="loading" @click="loadPanel">
-          <AppIcon name="refresh" :size="18" :color="colors.primary" />
-          <span>Atualizar</span>
-        </button>
+        <div class="top-actions">
+          <button
+            type="button"
+            class="refresh-btn"
+            :disabled="loading || !analytics || analytics.students.length === 0"
+            @click="exportSpreadsheet"
+          >
+            <AppIcon name="bar-chart" :size="18" :color="colors.primary" />
+            <span>Exportar planilha</span>
+          </button>
+          <button type="button" class="refresh-btn" :disabled="loading" @click="loadPanel">
+            <AppIcon name="refresh" :size="18" :color="colors.primary" />
+            <span>Atualizar</span>
+          </button>
+        </div>
       </div>
     </header>
 
@@ -104,14 +172,17 @@ watch(
               <section class="panel-card">
                 <h2 class="heading">Progresso & Participação</h2>
                 <p v-if="analytics.students.length === 0" class="muted">
-                  Nenhum aluno registrou atividade nesta turma ainda.
+                  Nenhum aluno vinculado a esta turma ainda.
                 </p>
                 <div v-else class="student-list">
                   <div v-for="st in analytics.students" :key="st.uid" class="student-row">
                     <div>
                       <div class="st-name">{{ st.name }}</div>
                       <div class="muted">{{ st.email }}</div>
-                      <div class="st-meta">
+                      <div v-if="st.inactive" class="st-meta">
+                        Sem atividade nesta turma • 0/{{ st.totalLessons }} lições
+                      </div>
+                      <div v-else class="st-meta">
                         {{ st.xp }} XP • {{ st.streak }}d ofensiva • {{ st.completedCount }}/{{ st.totalLessons }} lições ({{ st.completionPct }}%)
                       </div>
                     </div>
@@ -166,8 +237,20 @@ watch(
   margin: 0 auto;
   padding: 14px 16px;
   display: flex;
+  flex-wrap: wrap;
+  gap: 10px;
   justify-content: space-between;
   align-items: center;
+}
+
+.top-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+
+.refresh-btn:disabled {
+  opacity: 0.5;
 }
 
 .page-title {
