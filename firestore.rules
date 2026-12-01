@@ -222,13 +222,14 @@ service cloud.firestore {
 
     // Registro de entrada por código (prova para a regra de classes que o aluno digitou o código válido).
     match /classJoins/{joinId} {
-      allow read: if isSignedIn() && resource.data.uid == request.auth.uid;
+      allow read: if isSignedIn() && (resource.data.uid == request.auth.uid || isClassProfessor(resource.data.classId));
       allow create, update: if isInstitutionalUser()
         && request.resource.data.uid == request.auth.uid
         && joinId == request.resource.data.classId + '_' + request.auth.uid
         && exists(/databases/$(database)/documents/classCodes/$(request.resource.data.code))
         && get(/databases/$(database)/documents/classCodes/$(request.resource.data.code)).data.classId == request.resource.data.classId;
-      allow delete: if false;
+      // O professor apaga as entradas ao excluir a turma.
+      allow delete: if isClassProfessor(resource.data.classId);
     }
 
     // Progresso consolidado por turma.
@@ -243,15 +244,16 @@ service cloud.firestore {
       allow delete: if isClassProfessor(resource.data.classId);
     }
 
-    // Módulos, lições e exercícios: somente Professor escreve; membros autorizados da turma leem publicados.
+    // Módulos, lições e exercícios: só o professor da turma cria, edita e exclui; membros da turma leem os publicados.
     match /modules/{moduleId} {
       allow read: if isInstitutionalUser() && (
         (resource.data.classId == null && (resource.data.published == true || isProfessor()))
         || (resource.data.classId != null && (canStaffClass(resource.data.classId) || (canAccessClass(resource.data.classId) && resource.data.published == true)))
       );
-      allow create, update, delete: if isProfessor() && (
-        request.resource.data.classId == null || isClassProfessor(request.resource.data.classId)
-      );
+      allow create: if isClassProfessor(request.resource.data.classId);
+      allow update: if isClassProfessor(resource.data.classId)
+        && request.resource.data.classId == resource.data.classId;
+      allow delete: if isClassProfessor(resource.data.classId);
     }
 
     match /lessons/{lessonId} {
@@ -259,9 +261,10 @@ service cloud.firestore {
         (resource.data.classId == null && (resource.data.published == true || isProfessor()))
         || (resource.data.classId != null && (canStaffClass(resource.data.classId) || (canAccessClass(resource.data.classId) && resource.data.published == true)))
       );
-      allow create, update, delete: if isProfessor() && (
-        request.resource.data.classId == null || isClassProfessor(request.resource.data.classId)
-      );
+      allow create: if isClassProfessor(request.resource.data.classId);
+      allow update: if isClassProfessor(resource.data.classId)
+        && request.resource.data.classId == resource.data.classId;
+      allow delete: if isClassProfessor(resource.data.classId);
     }
 
     match /exercises/{exerciseId} {
@@ -269,9 +272,10 @@ service cloud.firestore {
         (resource.data.classId == null && (resource.data.published == true || isProfessor()))
         || (resource.data.classId != null && (canStaffClass(resource.data.classId) || (canAccessClass(resource.data.classId) && resource.data.published == true)))
       );
-      allow create, update, delete: if isProfessor() && (
-        request.resource.data.classId == null || isClassProfessor(request.resource.data.classId)
-      );
+      allow create: if isClassProfessor(request.resource.data.classId);
+      allow update: if isClassProfessor(resource.data.classId)
+        && request.resource.data.classId == resource.data.classId;
+      allow delete: if isClassProfessor(resource.data.classId);
     }
 
     // Tentativas: criação idempotente pelo próprio aluno; leitura pelo próprio aluno ou staff da turma.

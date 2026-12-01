@@ -163,6 +163,56 @@ export async function regenerateClassCode({ professor, classId }) {
   return joinCode;
 }
 
+export async function updateClassInfo({ professor, classId, name, term }) {
+  requireFirebase();
+  assertProfessor(professor);
+  const cleanName = String(name || '').trim();
+  if (!cleanName) throw new Error('Informe o nome da turma.');
+  const classRef = doc(db, 'classes', classId);
+  const snap = await getDoc(classRef);
+  if (!snap.exists()) throw new Error('Turma não encontrada.');
+  if (snap.data().professorId !== professor.uid) {
+    throw new Error('Apenas o professor responsável pode editar a turma.');
+  }
+  await updateDoc(classRef, {
+    name: cleanName,
+    term: String(term || '').trim() || snap.data().term || '',
+    updatedAt: serverTimestamp(),
+  });
+}
+
+// Exclui a turma com conteúdo, progresso dos alunos, pedidos de ajuda, entradas e código.
+// As tentativas (attempts) ficam guardadas como histórico; ninguém além do próprio aluno as lê.
+export async function deleteClass({ professor, classId }) {
+  requireFirebase();
+  assertProfessor(professor);
+  const classRef = doc(db, 'classes', classId);
+  const snap = await getDoc(classRef);
+  if (!snap.exists()) throw new Error('Turma não encontrada.');
+  if (snap.data().professorId !== professor.uid) {
+    throw new Error('Apenas o professor responsável pode excluir a turma.');
+  }
+
+  const byClass = (col) => getDocs(query(collection(db, col), where('classId', '==', classId)));
+  const snaps = await Promise.all(
+    ['exercises', 'lessons', 'modules', 'classProgress', 'helpTickets', 'classJoins'].map(byClass)
+  );
+  const refs = snaps.flatMap((s) => s.docs.map((d) => d.ref));
+
+  // Filhos primeiro: as regras conferem se a turma existe para liberar a exclusão deles.
+  for (let i = 0; i < refs.length; i += 450) {
+    const batch = writeBatch(db);
+    refs.slice(i, i + 450).forEach((r) => batch.delete(r));
+    await batch.commit();
+  }
+
+  const last = writeBatch(db);
+  const code = snap.data().joinCode;
+  if (code) last.delete(doc(db, 'classCodes', code));
+  last.delete(classRef);
+  await last.commit();
+}
+
 // Aluno entra na turma digitando o código. O registro em classJoins prova para as
 // regras do Firestore que o aluno conhece o código atual da turma.
 export async function joinClassByCode({ user, code }) {

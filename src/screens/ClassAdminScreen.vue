@@ -5,16 +5,24 @@ import AppSheet from '../components/AppSheet.vue';
 import {
   bindParticipants,
   createClass,
+  deleteClass,
   regenerateClassCode,
+  updateClassInfo,
   updateClassParticipationRule,
 } from '../services/classService';
 import {
   createExercise,
   createLesson,
   createModule,
+  deleteExercise,
+  deleteLesson,
+  deleteModule,
   seedBaseCurriculumForClass,
   setExercisePublished,
   setModulePublished,
+  updateExercise,
+  updateLesson,
+  updateModule,
 } from '../services/curriculumService';
 import { DEFAULT_PARTICIPATION_RULE } from '../services/gamificationService';
 
@@ -41,12 +49,17 @@ const TABS = [
 const section = ref('conteudo');
 const sheet = ref(null); // null | 'class' | 'module' | 'lesson' | 'exercise'
 
+// editingId: null ao criar; id do item ao editar (a mesma janela serve para os dois).
+const editingId = ref(null);
+const editingGraph = ref(null);
+
 const SHEET_TITLES = {
-  class: 'Nova turma',
-  module: 'Novo módulo',
-  lesson: 'Nova lição',
-  exercise: 'Novo exercício',
+  class: ['Nova turma', 'Editar turma'],
+  module: ['Novo módulo', 'Editar módulo'],
+  lesson: ['Nova lição', 'Editar lição'],
+  exercise: ['Novo exercício', 'Editar exercício'],
 };
+const sheetTitle = computed(() => (SHEET_TITLES[sheet.value] || ['', ''])[editingId.value ? 1 : 0]);
 
 const className = ref('');
 const classTerm = ref('2026/2');
@@ -144,9 +157,78 @@ function clearMessages() {
   notice.value = '';
 }
 
+function resetForm(kind) {
+  if (kind === 'class') {
+    className.value = '';
+    classTerm.value = '2026/2';
+  } else if (kind === 'module') {
+    modTitle.value = '';
+    modDesc.value = '';
+    modBadge.value = '';
+  } else if (kind === 'lesson') {
+    lessonTitle.value = '';
+  } else if (kind === 'exercise') {
+    exType.value = 'mcq';
+    exText.value = '';
+    exOptions.value = ['', '', '', ''];
+    exAnswerIndex.value = 0;
+    exAcceptedAnswers.value = '';
+    exHint.value = '';
+    exUseGraph.value = false;
+    exGraphKind.value = 'linear';
+    exGraphA.value = 1;
+    exGraphB.value = 0;
+    exGraphC.value = 0;
+    exGraphBase.value = 2;
+    exPublished.value = true;
+  }
+}
+
+// Abre a janela de edição já preenchida com os dados do item.
+function openEdit(kind, item, { moduleId = null } = {}) {
+  clearMessages();
+  editingId.value = item.id;
+  if (kind === 'class') {
+    className.value = item.name || '';
+    classTerm.value = item.term || '';
+  } else if (kind === 'module') {
+    modTitle.value = item.title || '';
+    modDesc.value = item.description || '';
+    modBadge.value = item.badge?.title || '';
+  } else if (kind === 'lesson') {
+    lessonModuleId.value = moduleId || item.moduleId;
+    lessonTitle.value = item.title || '';
+  } else if (kind === 'exercise') {
+    exModuleId.value = item.moduleId;
+    exLessonId.value = item.lessonId;
+    exType.value = item.type === 'numeric' ? 'numeric' : 'mcq';
+    exText.value = item.text || '';
+    const opts = [...(item.options || [])];
+    while (opts.length < 4) opts.push('');
+    exOptions.value = opts.slice(0, 4);
+    exAnswerIndex.value = Number(item.answerIndex ?? item.answer ?? 0);
+    exAcceptedAnswers.value = (item.acceptedAnswers || []).join(', ');
+    exHint.value = item.hint || '';
+    exUseGraph.value = Boolean(item.graph);
+    editingGraph.value = item.graph || null;
+    if (item.graph) {
+      exGraphKind.value = item.graph.kind || 'linear';
+      exGraphA.value = item.graph.a ?? 1;
+      exGraphB.value = item.graph.b ?? 0;
+      exGraphC.value = item.graph.c ?? 0;
+      exGraphBase.value = item.graph.base ?? 2;
+    }
+    exPublished.value = item.published !== false;
+  }
+  sheet.value = kind;
+}
+
 // Abre a janela já com o módulo/lição de onde o botão foi tocado.
 function openSheet(kind, { moduleId = null, lessonId = null } = {}) {
   clearMessages();
+  editingId.value = null;
+  editingGraph.value = null;
+  resetForm(kind);
   if (kind === 'lesson' && moduleId) lessonModuleId.value = moduleId;
   if (kind === 'exercise') {
     if (moduleId) exModuleId.value = moduleId;
@@ -158,7 +240,181 @@ function openSheet(kind, { moduleId = null, lessonId = null } = {}) {
 function closeSheet() {
   if (busy.value) return;
   sheet.value = null;
+  editingId.value = null;
   error.value = '';
+}
+
+// Botão "Salvar" da janela: cria ou atualiza, conforme o modo.
+function submitSheet() {
+  const kind = sheet.value;
+  const editing = Boolean(editingId.value);
+  if (kind === 'class') return editing ? handleUpdateClass() : handleCreateClass();
+  if (kind === 'module') return editing ? handleUpdateModule() : handleCreateModule();
+  if (kind === 'lesson') return editing ? handleUpdateLesson() : handleCreateLesson();
+  if (kind === 'exercise') return editing ? handleUpdateExercise() : handleCreateExercise();
+  return undefined;
+}
+
+const submitLabel = computed(() => {
+  const editing = Boolean(editingId.value);
+  if (editing) return 'Salvar alterações';
+  return {
+    class: 'Criar turma',
+    module: 'Criar módulo',
+    lesson: 'Criar lição',
+    exercise: 'Salvar exercício',
+  }[sheet.value] || 'Salvar';
+});
+
+const submitDisabled = computed(() => {
+  if (busy.value) return true;
+  if (sheet.value === 'lesson') return !lessonModuleId.value;
+  if (sheet.value === 'exercise') return !exLessonId.value;
+  return false;
+});
+
+const deleteLabel = computed(() => ({
+  class: 'Excluir turma',
+  module: 'Excluir módulo',
+  lesson: 'Excluir lição',
+  exercise: 'Excluir exercício',
+}[sheet.value] || 'Excluir'));
+
+function handleUpdateClass() {
+  return run(async () => {
+    await updateClassInfo({
+      professor: props.user,
+      classId: editingId.value,
+      name: className.value,
+      term: classTerm.value,
+    });
+    emit('classes-changed', editingId.value);
+    return 'Turma atualizada.';
+  });
+}
+
+function handleUpdateModule() {
+  return run(async () => {
+    await updateModule({
+      professor: props.user,
+      moduleId: editingId.value,
+      title: modTitle.value,
+      description: modDesc.value,
+      badgeTitle: modBadge.value,
+    });
+    emit('curriculum-changed');
+    return 'Módulo atualizado.';
+  });
+}
+
+function handleUpdateLesson() {
+  return run(async () => {
+    await updateLesson({ professor: props.user, lessonId: editingId.value, title: lessonTitle.value });
+    emit('curriculum-changed');
+    return 'Lição atualizada.';
+  });
+}
+
+function buildGraphFromForm() {
+  if (!exUseGraph.value) return null;
+  return {
+    // Mantém os limites dos eixos de um gráfico já existente.
+    ...(editingGraph.value || { yMin: -5, yMax: 6 }),
+    kind: exGraphKind.value,
+    a: Number(exGraphA.value),
+    b: Number(exGraphB.value),
+    c: Number(exGraphC.value),
+    base: Number(exGraphBase.value),
+  };
+}
+
+function exerciseFormFields() {
+  return {
+    moduleId: exModuleId.value,
+    lessonId: exLessonId.value,
+    type: exType.value,
+    text: exText.value,
+    options: [...exOptions.value],
+    answerIndex: Number(exAnswerIndex.value),
+    acceptedAnswers: exAcceptedAnswers.value.split(/[,;]+/).map((s) => s.trim()).filter(Boolean),
+    hint: exHint.value,
+    graph: buildGraphFromForm(),
+    published: exPublished.value,
+  };
+}
+
+function handleUpdateExercise() {
+  return run(async () => {
+    await updateExercise({ professor: props.user, exerciseId: editingId.value, ...exerciseFormFields() });
+    emit('curriculum-changed');
+    return 'Exercício atualizado.';
+  });
+}
+
+// Exclusão sempre pede confirmação, porque não dá para desfazer.
+function handleDelete() {
+  const kind = sheet.value;
+  const id = editingId.value;
+  const classId = activeClass.value?.id;
+  if (!kind || !id || !classId) return undefined;
+
+  if (kind === 'class') {
+    const cls = props.classes.find((c) => c.id === id);
+    const typed = window.prompt(
+      `Excluir a turma "${cls?.name}"?\n\nIsso apaga todo o conteúdo, o progresso e as notas dos alunos e os pedidos de ajuda. Não dá para desfazer.\n\nDigite o nome da turma para confirmar:`
+    );
+    if (typed === null) return undefined;
+    if (typed.trim() !== String(cls?.name || '').trim()) {
+      error.value = 'O nome digitado não confere. A turma não foi excluída.';
+      return undefined;
+    }
+    return run(async () => {
+      await deleteClass({ professor: props.user, classId: id });
+      editingId.value = null;
+      emit('classes-changed', null);
+      return `Turma "${cls?.name}" excluída.`;
+    });
+  }
+
+  if (kind === 'module') {
+    const mod = props.modules.find((m) => m.id === id);
+    const lessons = mod?.lessons || [];
+    const exCount = lessons.reduce((acc, l) => acc + (l.questions || []).length, 0);
+    if (!window.confirm(
+      `Excluir o módulo "${mod?.title}"?\n\nIsso apaga ${lessons.length} lições e ${exCount} exercícios. Os alunos perdem o progresso dessas lições. Não dá para desfazer.`
+    )) return undefined;
+    return run(async () => {
+      await deleteModule({ professor: props.user, classId, moduleId: id });
+      editingId.value = null;
+      emit('curriculum-changed');
+      return 'Módulo excluído.';
+    });
+  }
+
+  if (kind === 'lesson') {
+    const lesson = props.modules.flatMap((m) => m.lessons || []).find((l) => l.id === id);
+    const exCount = (lesson?.questions || []).length;
+    if (!window.confirm(
+      `Excluir a lição "${lesson?.title}"?\n\nIsso apaga ${exCount} exercícios. Os alunos perdem o progresso desta lição. Não dá para desfazer.`
+    )) return undefined;
+    return run(async () => {
+      await deleteLesson({ professor: props.user, classId, lessonId: id });
+      editingId.value = null;
+      emit('curriculum-changed');
+      return 'Lição excluída.';
+    });
+  }
+
+  if (kind === 'exercise') {
+    if (!window.confirm('Excluir este exercício? Não dá para desfazer.')) return undefined;
+    return run(async () => {
+      await deleteExercise({ professor: props.user, exerciseId: id });
+      editingId.value = null;
+      emit('curriculum-changed');
+      return 'Exercício excluído.';
+    });
+  }
+  return undefined;
 }
 
 async function run(action, { successMessage, closeOnSuccess = true } = {}) {
@@ -295,40 +551,16 @@ function handleCreateExercise() {
   if (!activeClass.value) return;
   return run(async () => {
     const lesson = lessonsForExModule.value.find((l) => l.id === exLessonId.value);
-    const graph = exUseGraph.value
-      ? {
-          kind: exGraphKind.value,
-          a: Number(exGraphA.value),
-          b: Number(exGraphB.value),
-          c: Number(exGraphC.value),
-          base: Number(exGraphBase.value),
-          yMin: -5,
-          yMax: 6,
-        }
-      : null;
-
     await createExercise({
       professor: props.user,
       classId: activeClass.value.id,
-      moduleId: exModuleId.value,
-      lessonId: exLessonId.value,
-      type: exType.value,
-      text: exText.value,
-      options: [...exOptions.value],
-      answerIndex: Number(exAnswerIndex.value),
-      acceptedAnswers: exAcceptedAnswers.value.split(/[,;]+/).map((s) => s.trim()).filter(Boolean),
-      hint: exHint.value,
-      graph,
-      published: exPublished.value,
+      ...exerciseFormFields(),
       order: (lesson?.questions?.length || 0) + 1,
     });
-
-    exText.value = '';
-    exOptions.value = ['', '', '', ''];
-    exAcceptedAnswers.value = '';
-    exHint.value = '';
+    const published = exPublished.value;
+    resetForm('exercise');
     emit('curriculum-changed');
-    return exPublished.value ? 'Exercício cadastrado e publicado na trilha.' : 'Exercício salvo como rascunho.';
+    return published ? 'Exercício cadastrado e publicado na trilha.' : 'Exercício salvo como rascunho.';
   });
 }
 
@@ -413,6 +645,9 @@ async function toggleExercise(ex) {
                 <button v-else type="button" class="link-btn" :disabled="busy" @click="handleRegenerateCode">
                   Gerar código
                 </button>
+                <button type="button" class="link-btn edit-class" @click="openEdit('class', activeClass)">
+                  Editar turma
+                </button>
               </div>
             </section>
 
@@ -456,23 +691,34 @@ async function toggleExercise(ex) {
                         {{ m.published === false ? 'Oculto' : 'Publicado' }}
                       </span>
                     </div>
-                    <button type="button" class="toggle-btn" @click="toggleModule(m)">
-                      {{ m.published === false ? 'Publicar' : 'Ocultar' }}
-                    </button>
+                    <div class="row-actions">
+                      <button type="button" class="toggle-btn" @click="toggleModule(m)">
+                        {{ m.published === false ? 'Publicar' : 'Ocultar' }}
+                      </button>
+                      <button type="button" class="toggle-btn" @click="openEdit('module', m)">Editar</button>
+                    </div>
                   </div>
 
                   <p v-if="(m.lessons || []).length === 0" class="muted">Nenhuma lição ainda.</p>
 
                   <div v-for="l in m.lessons" :key="l.id" class="lesson-block">
                     <div class="lesson-head">
-                      <span class="lesson-title">{{ l.title }}</span>
-                      <span class="muted">{{ (l.questions || []).length }} questões</span>
+                      <div class="lesson-title-wrap">
+                        <span class="lesson-title">{{ l.title }}</span>
+                        <span class="muted">{{ (l.questions || []).length }} questões</span>
+                      </div>
+                      <button type="button" class="toggle-btn" @click="openEdit('lesson', l, { moduleId: m.id })">
+                        Editar
+                      </button>
                     </div>
                     <div v-for="ex in l.questions" :key="ex.id" class="ex-row">
                       <span class="ex-text" :class="{ 'is-off': ex.published === false }">{{ ex.text }}</span>
-                      <button type="button" class="toggle-btn" @click="toggleExercise(ex)">
-                        {{ ex.published === false ? 'Publicar' : 'Ocultar' }}
-                      </button>
+                      <div class="row-actions">
+                        <button type="button" class="toggle-btn" @click="toggleExercise(ex)">
+                          {{ ex.published === false ? 'Publicar' : 'Ocultar' }}
+                        </button>
+                        <button type="button" class="toggle-btn" @click="openEdit('exercise', ex)">Editar</button>
+                      </div>
                     </div>
                     <button
                       type="button"
@@ -565,7 +811,7 @@ async function toggleExercise(ex) {
     </div>
 
     <!-- Janelas de formulário -->
-    <AppSheet :open="sheet !== null" :title="SHEET_TITLES[sheet] || ''" @close="closeSheet">
+    <AppSheet :open="sheet !== null" :title="sheetTitle" @close="closeSheet">
       <p v-if="error" class="error-box sheet-error">{{ error }}</p>
 
       <template v-if="sheet === 'class'">
@@ -586,7 +832,7 @@ async function toggleExercise(ex) {
 
       <template v-else-if="sheet === 'lesson'">
         <label class="label" for="lesson-module">Módulo</label>
-        <select id="lesson-module" v-model="lessonModuleId" class="input">
+        <select id="lesson-module" v-model="lessonModuleId" class="input" :disabled="Boolean(editingId)">
           <option v-for="m in modules" :key="m.id" :value="m.id">{{ m.title }}</option>
         </select>
         <label class="label" for="lesson-title">Título da lição</label>
@@ -662,10 +908,16 @@ async function toggleExercise(ex) {
       </template>
 
       <template #footer>
-        <AppButton v-if="sheet === 'class'" label="Criar turma" :disabled="busy" @click="handleCreateClass" />
-        <AppButton v-else-if="sheet === 'module'" label="Criar módulo" :disabled="busy" @click="handleCreateModule" />
-        <AppButton v-else-if="sheet === 'lesson'" label="Criar lição" :disabled="busy || !lessonModuleId" @click="handleCreateLesson" />
-        <AppButton v-else-if="sheet === 'exercise'" label="Salvar exercício" :disabled="busy || !exLessonId" @click="handleCreateExercise" />
+        <AppButton :label="submitLabel" :disabled="submitDisabled" @click="submitSheet" />
+        <button
+          v-if="editingId"
+          type="button"
+          class="danger-link"
+          :disabled="busy"
+          @click="handleDelete"
+        >
+          {{ deleteLabel }}
+        </button>
       </template>
     </AppSheet>
   </div>
@@ -1055,6 +1307,45 @@ async function toggleExercise(ex) {
 .link-btn:disabled {
   opacity: 0.5;
   cursor: default;
+}
+
+.row-actions {
+  display: flex;
+  flex-shrink: 0;
+  gap: 6px;
+}
+
+.lesson-title-wrap {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  gap: 4px 8px;
+  min-width: 0;
+}
+
+.lesson-head {
+  align-items: center;
+}
+
+.edit-class {
+  margin-left: auto;
+}
+
+.danger-link {
+  display: block;
+  width: 100%;
+  min-height: 44px;
+  margin-top: 8px;
+  border: none;
+  background: none;
+  color: var(--error-dark, #b91c1c);
+  font-size: 14px;
+  font-weight: 800;
+  cursor: pointer;
+}
+
+.danger-link:disabled {
+  opacity: 0.5;
 }
 
 .notice-ok {

@@ -85,6 +85,14 @@ Decisões em aberto:
 - [x] O progresso das missões diárias conta só a atividade do dia na turma selecionada (`classProgress`: `dailyDate`, `xpToday`, `lessonsToday`, `exercisesToday`, `firstTryToday`)
 - [ ] Testar no app trocando de turma no mesmo dia
 
+### 14. Editar e excluir o que o professor cadastra
+- [x] Botão "Editar" em turma, módulo, lição e exercício; a janela abre preenchida, com "Salvar alterações" e "Excluir"
+- [x] Excluir módulo apaga as lições e os exercícios dele; excluir lição apaga os exercícios dela
+- [x] Excluir turma pede para digitar o nome e apaga conteúdo, progresso, pedidos de ajuda, entradas e código (as tentativas ficam como histórico)
+- [x] Regras corrigidas: antes a exclusão de conteúdo era sempre negada; agora só o professor da turma edita e exclui (24 cenários testados no emulador)
+- [ ] Publicar as regras (`firebase deploy --only firestore:rules`)
+- [ ] Testar no app com dados reais
+
 ## Segurança
 
 ### 4. Senha fixa que pula a confirmação de e-mail

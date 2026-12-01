@@ -68,6 +68,10 @@ O conteúdo fica em `src/data.js`: 4 módulos (Fundamentos, Equações, Funçõe
    firebase deploy --only firestore:rules,firestore:indexes
    ```
 
+### Edição e exclusão
+
+O professor edita e exclui turmas, módulos, lições e exercícios pelo botão "Editar" na tela Turmas. Excluir um módulo ou lição apaga o que está dentro dele; excluir a turma pede o nome como confirmação e apaga conteúdo, progresso e pedidos de ajuda da turma.
+
 ### Entrada na turma por código
 
 - Ao criar uma turma, o app gera um código de 6 caracteres (sem 0/O e 1/I/L). Ele aparece na aba Turmas, com os botões "Copiar" e "Gerar novo código". Gerar um novo código invalida o anterior; turmas antigas sem código ganham um pelo mesmo botão.
