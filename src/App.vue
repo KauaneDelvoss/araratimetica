@@ -122,21 +122,8 @@ async function refreshCurriculumAndTickets(preferredClassId = null) {
     exercises.value = curriculum.exercises;
     tickets.value = studentTickets;
     if (chosenId) {
-      // Emblemas, XP, ofensiva e nota refletem só a turma selecionada.
-      // Missões diárias continuam vindo do estado atual (globais).
-      const current = progress.value;
-      progress.value = buildClassProgressState(
-        {
-          streak: current.streak,
-          lastPracticeDate: current.lastPracticeDate,
-          dailyDate: current.dailyDate,
-          xpToday: current.xpToday,
-          lessonsToday: current.lessonsToday,
-          exercisesToday: current.exercisesToday,
-          firstTryToday: current.firstTryToday,
-        },
-        classProgress
-      );
+      // Emblemas, XP, ofensiva, missões diárias e nota refletem só a turma selecionada.
+      progress.value = buildClassProgressState({}, classProgress);
     }
   } catch (err) {
     console.error('[App] Erro ao carregar dados da turma:', err);

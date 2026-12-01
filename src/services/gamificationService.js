@@ -58,8 +58,8 @@ export function normalizeDailyStats(profile = {}, todayKey = getLocalDateKey()) 
   };
 }
 
-// Progresso exibido para a turma ativa: lições, XP e lições perfeitas vêm do
-// classProgress da turma; ofensiva e missões diárias continuam globais (perfil).
+// Progresso exibido para a turma ativa: lições, XP, lições perfeitas, ofensiva e
+// missões diárias vêm do classProgress da turma.
 export function buildClassProgressState(profile = {}, classProgress = null, todayKey = getLocalDateKey()) {
   const lastPracticeDate = classProgress?.lastPracticeDate || null;
   return buildProgressState(
@@ -70,6 +70,12 @@ export function buildClassProgressState(profile = {}, classProgress = null, toda
       perfectCount: Number(classProgress?.perfectCount || 0),
       streak: effectiveStreak(classProgress?.streak, lastPracticeDate, todayKey),
       lastPracticeDate,
+      // Missões diárias da turma (zeram sozinhas quando dailyDate não é hoje).
+      dailyDate: classProgress?.dailyDate || null,
+      xpToday: classProgress?.xpToday || 0,
+      lessonsToday: classProgress?.lessonsToday || 0,
+      exercisesToday: classProgress?.exercisesToday || 0,
+      firstTryToday: classProgress?.firstTryToday || 0,
     },
     todayKey
   );

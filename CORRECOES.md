@@ -81,6 +81,10 @@ Decisões em aberto:
 - [ ] Confirmar que os professores recebem o e-mail de confirmação do Firebase no `@udesc.br` (filtro de spam da UDESC)
 - [x] Perfis (`users`) só podem ser lidos pelo próprio usuário; convites (`roleGrants`) só pela pessoa convidada. O professor vê os alunos pelo `classProgress` da própria turma (15 cenários testados no emulador)
 
+### 13. Missões diárias por turma
+- [x] O progresso das missões diárias conta só a atividade do dia na turma selecionada (`classProgress`: `dailyDate`, `xpToday`, `lessonsToday`, `exercisesToday`, `firstTryToday`)
+- [ ] Testar no app trocando de turma no mesmo dia
+
 ## Segurança
 
 ### 4. Senha fixa que pula a confirmação de e-mail

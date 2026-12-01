@@ -55,7 +55,7 @@ O conteúdo fica em `src/data.js`: 4 módulos (Fundamentos, Equações, Funçõe
 
 - Autenticação institucional (`@edu.udesc.br` para alunos, `@udesc.br` para professores) com verificação de e-mail via Firebase Auth (`src/services/authService.js`).
 - Persistência em Cloud Firestore (`users`, `roleGrants`, `classes`, `classProgress`, `modules`, `lessons`, `exercises`, `attempts`, `helpTickets`) com regras em `firestore.rules` e índices em `firestore.indexes.json`.
-- Notas, XP, ofensiva e emblemas são calculados por turma (`classProgress/{turma}_{aluno}`). Só as missões diárias valem para a conta toda.
+- Notas, XP, ofensiva, emblemas e o progresso das missões diárias são calculados por turma (`classProgress/{turma}_{aluno}`).
 
 ### Configuração
 

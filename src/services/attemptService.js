@@ -108,6 +108,16 @@ export async function recordExerciseAttempt({
           firstTryToday: daily.firstTryToday + (firstTry ? 1 : 0),
         };
 
+        // Missões diárias da turma: contadores do dia guardados no classProgress.
+        const classDailyPrev = normalizeDailyStats(classProgress || {}, todayKey);
+        const classDaily = {
+          dailyDate: todayKey,
+          xpToday: classDailyPrev.xpToday + xpAwarded,
+          lessonsToday: classDailyPrev.lessonsToday,
+          exercisesToday: classDailyPrev.exercisesToday + (correct ? 1 : 0),
+          firstTryToday: classDailyPrev.firstTryToday + (firstTry ? 1 : 0),
+        };
+
         tx.set(attemptRef, {
           idempotencyKey: cleanKey,
           uid: user.uid,
@@ -148,6 +158,7 @@ export async function recordExerciseAttempt({
               xp: increment(xpAwarded),
               streak: classStreak.streak,
               lastPracticeDate: classStreak.lastPracticeDate,
+              ...classDaily,
               updatedAt: serverTimestamp(),
             },
             { merge: true }
@@ -179,7 +190,7 @@ export async function recordExerciseAttempt({
           xpAwarded,
           progress: {
             ...base,
-            ...nextDaily,
+            ...(normalizedClassId ? classDaily : nextDaily),
           },
         };
       })
@@ -240,6 +251,18 @@ export async function completeLessonProgress({
         );
         const shownStreak = normalizedClassId ? classStreakInfo : streakInfo;
 
+        // Missões diárias: com turma ativa, contam só o que foi feito nesta turma hoje.
+        const shownDaily = normalizedClassId
+          ? normalizeDailyStats(classProgress || {}, todayKey)
+          : daily;
+        const nextShownDaily = {
+          dailyDate: todayKey,
+          xpToday: shownDaily.xpToday + bonusXp,
+          lessonsToday: shownDaily.lessonsToday + 1,
+          exercisesToday: shownDaily.exercisesToday,
+          firstTryToday: shownDaily.firstTryToday,
+        };
+
         const nextProgress = {
           completed: normalizedClassId ? classCompleted : nextCompleted,
           xp: normalizedClassId ? classXp : nextXp,
@@ -247,11 +270,7 @@ export async function completeLessonProgress({
           streak: shownStreak.streak,
           lastPracticeDate: shownStreak.lastPracticeDate,
           practicedToday: shownStreak.practicedToday,
-          dailyDate: todayKey,
-          xpToday: daily.xpToday + bonusXp,
-          lessonsToday: daily.lessonsToday + 1,
-          exercisesToday: daily.exercisesToday,
-          firstTryToday: daily.firstTryToday,
+          ...nextShownDaily,
         };
 
         const badges = getBadges(nextProgress, tickets, modules);
@@ -271,8 +290,8 @@ export async function completeLessonProgress({
             streak: streakInfo.streak,
             lastPracticeDate: streakInfo.lastPracticeDate,
             dailyDate: todayKey,
-            xpToday: nextProgress.xpToday,
-            lessonsToday: nextProgress.lessonsToday,
+            xpToday: daily.xpToday + bonusXp,
+            lessonsToday: daily.lessonsToday + 1,
             ...(normalizedClassId ? {} : { earnedBadges: earnedBadgeIds }),
             updatedAt: serverTimestamp(),
           },
@@ -291,6 +310,7 @@ export async function completeLessonProgress({
               xp: increment(bonusXp),
               streak: classStreakInfo.streak,
               lastPracticeDate: classStreakInfo.lastPracticeDate,
+              ...nextShownDaily,
               completedLessons: { [lessonId]: true },
               perfectCount: increment(perfect ? 1 : 0),
               earnedBadges: earnedBadgeIds,
